@@ -9,6 +9,9 @@
 import { isJsonObject, schemaErrors, type PayloadSchema } from '@argus/contracts';
 import type { AgentRequest, Form, HandOff } from '../types.js';
 
+/** Why a turn's hand-off is refused when none came. */
+export const NO_FORM = 'The turn ended without the hand-off form.';
+
 const STUCK = 'the work is stuck and needs the Manager';
 const OPERATOR = 'a question only the operator can decide';
 
@@ -91,7 +94,7 @@ export const handOffTool = (schema: PayloadSchema) => ({
 
 /** The hand-off a turn's final answer records, or the reason Argus refuses it. */
 export function judge(form: Form, schema: PayloadSchema, payload: unknown): string | HandOff {
-  if (payload === undefined) return 'The turn ended without the hand-off form.';
+  if (payload === undefined) return NO_FORM;
   const errors = schemaErrors(payload, schema);
   if (errors.length || !isJsonObject(payload)) return errors.join('; ');
   const items = Array.isArray(payload.letters) ? payload.letters.filter(isJsonObject) : [payload];

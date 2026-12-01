@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { KEPT, type Role } from './types.js';
 import type { Note, Project, Store, Task } from './store.js';
 import { sandboxed } from './agent/sandbox.js';
+import { NO_FORM } from './agent/handoff.js';
 import { isCheckout, WORKTREES } from './worktrees.js';
 import { lettersOn } from './letters.js';
 import { packSetups } from './packSetup.js';
@@ -293,7 +294,11 @@ export function lookPrompt(project: Project, task: Task, look: string, resumed =
 }
 
 export function refusedPrompt(reason: string): string {
-  return `Argus refused your hand-off: ${reason}\nEnd your turn with the form again, corrected.`;
+  // A reply longer than the model can write in one turn loses its end, the form with it, and the backend says nothing.
+  const cut = reason === NO_FORM
+    ? '\nIf you did end with it, your reply was cut off: a reply longer than your model can write in one turn loses its end. Hand off a short letter. Put long text in a file and name it, or send it in parts over several turns, each ending with the form.'
+    : '';
+  return `Argus refused your hand-off: ${reason}${cut}\nEnd your turn with the form again, corrected.`;
 }
 
 export function answered(question: string, answer: string): string {

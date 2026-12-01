@@ -139,7 +139,9 @@ export type FlowEvent =
    * form corrections retain that count, even when more letters arrive meanwhile. */
   | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number }
   | { type: 'call.end'; role: Role; task?: string; callId: string; threadId: string | null; completed: boolean;
-      error: string | null; model: string | null; usage: Usage | null; ms: number }
+      error: string | null; model: string | null; usage: Usage | null; ms: number;
+      /** Argus ended the turn to hand it the letters it was sent; it goes on at once, in its session. Not a failure. */
+      cut?: 'letters' }
   /** A delivered result's files (`open`), each as it was then (`snapshots`). */
   | { type: 'handoff'; role: Role; task?: string; to: string; letter: string; open?: string[]; snapshots?: DeliverySnapshot[]; title?: string; answers?: string; input_id?: string }
   /** A letter written during a turn, to its readers and copied to others, as the work goes on. */

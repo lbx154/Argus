@@ -755,10 +755,8 @@ test('a failed review holds up its task and leaves its sessions running, the Eng
   const { store, post, closed } = await setup(t, [
     { role: 'manager', to: 'engineer', letter: brief },
     { role: 'engineer', to: 'reviewer', letter: 'Training runs in the background; the first checkpoint is in two hours.' },
-    { role: 'reviewer' },
-    { role: 'reviewer' },
-    { role: 'reviewer' },
-    { role: 'reviewer' },
+    // Four turns without the form in the Reviewer's session, then four in the new one it gets.
+    ...Array.from({ length: 8 }, (): Step => ({ role: 'reviewer' })),
   ]);
   const { sid } = await (await post('/api/daemons', {})).json() as { sid: string };
   await frames(await post(`/api/projects/${sid}/message/stream`, { text: 'Train it', request_id: 'r1' }));
