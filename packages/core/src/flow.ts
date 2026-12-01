@@ -75,6 +75,8 @@ interface Watch {
 /** Waits, or stops waiting when the work is interrupted. */
 /** How many times a turn that ended without its form goes back before it counts as failed. */
 const NUDGES = 3;
+/** How often the Manager may send one failed task (or the Planner) on before it waits for the operator. */
+const SEND_ON = 2;
 
 const pause = (ms: number, signal?: AbortSignal): Promise<void> => new Promise(resolve => {
   const timer = setTimeout(resolve, ms);
@@ -153,7 +155,7 @@ export class Flow {
       const taken = watch;
       taken.timer = setTimeout(() => {
         taken.timer = undefined;
-        if (this.watching.get(project.id) === taken && this.going(project)) this.review(project, taken);
+        if (this.watching.get(project.id) === taken && (this.going(project) || this.heldUp(project))) this.review(project, taken);
       }, Math.max(0, taken.since + every - Date.now()));
       taken.timer.unref?.();
     }
@@ -164,7 +166,8 @@ export class Flow {
   private watch(project: Project, event: FlowEvent): void {
     const { reviewEveryMs, reviewEveryUsd } = this.options;
     if (reviewEveryMs === undefined && reviewEveryUsd === undefined) return;
-    if (event.type === 'status' && event.status !== 'working') {
+    // Held-up work is not at rest: the Manager, who may send it on, keeps getting its look.
+    if (event.type === 'status' && event.status !== 'working' && event.status !== 'failed') {
       clearTimeout(this.watching.get(project.id)?.timer);
       this.watching.delete(project.id);
       return;
@@ -378,6 +381,11 @@ export class Flow {
     return project.status === 'working' && !this.options.signal?.aborted;
   }
 
+  /** The work rests on a failed turn the Manager may still send on. */
+  private heldUp(project: Project): boolean {
+    return project.status === 'failed' && !this.options.signal?.aborted;
+  }
+
   private async carry(project: Project, task: Task): Promise<void> {
     this.place(project, task);
     while (task.status === 'open' && ready(project, task) && this.going(project)) await this.work(project, task);
@@ -450,10 +458,16 @@ export class Flow {
       const brief = read(handoff) + (typeof letter === 'string' || letter.input_id ? '' : `\n\n## Operator message\n${input}`);
       if (handoff.to === 'engineer') {
         const id = handoff.tasks?.[0]?.task;
-        if (id) await this.taskLetter(project, 'manager', id, brief);
+        if (id) {
+          await this.taskLetter(project, 'manager', id, brief);
+          this.sendOn(project, id);
+        }
         else this.open(project, 'manager', brief);
       }
-      else project.inbox.push(handedTo('manager', null, brief));
+      else {
+        project.inbox.push(handedTo('manager', null, brief));
+        this.sendOn(project, null);
+      }
       // New work wakes a resting team; a stopped one takes it up, with what the stop interrupted, on Resume.
       if (project.status !== 'failed' && project.status !== 'stopped') this.status(project, 'working');
     }
@@ -897,6 +911,21 @@ export class Flow {
     this.store.save(project);
     const { refused: _, nudged: __, ...rest } = turn;
     return { ...rest, afresh: error } as Turn;
+  }
+
+  /** The Manager's letter to a failed turn sends it on, with the letter, as the operator's word would: on
+   * virtiofs t43 the Manager knew the fix (deliver the report in parts) and the work waited 7.4 hours for the
+   * operator. At most SEND_ON times per task, so a turn that keeps failing comes back to the operator. */
+  private sendOn(project: Project, id: string | null): void {
+    const key = id ?? 'planner';
+    const held = (project.failures ?? []).filter(failure => id ? failure.task === id : failure.role === 'planner' && !failure.task);
+    if (!held.length || (project.sentOn?.[key] ?? 0) >= SEND_ON) return;
+    (project.sentOn ??= {})[key] = (project.sentOn[key] ?? 0) + 1;
+    project.failures = project.failures!.filter(failure => !held.includes(failure));
+    if (!project.failures.length) Object.assign(project, { failures: [], error: null });
+    this.record(project, { type: 'sent.on', by: 'manager', ...id ? { task: id } : { role: 'planner' as const }, times: project.sentOn[key]! });
+    if (project.status === 'failed' && !project.failures.length) this.status(project, 'working');
+    else this.store.save(project);
   }
 
   private fail(project: Project, role: Role, task: Task | null, error: string, unpaid?: true): void {
