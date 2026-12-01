@@ -234,7 +234,7 @@ export function handedTo(role: Role, task: Task | null, letter: string): string 
 
 /** A turn that failed beside work that goes on, for the Manager to tell the operator. */
 export const heldLetter = (role: Role, task: Task | null, error: string): string =>
-  `From Argus: the ${NAMES[role]}'s turn${task ? ` on task ${task.id} (${task.title})` : ''} failed and did not go on by itself. It waits, with whatever waits for it; the rest of the work goes on. The error: ${error}\nTell the operator in plain words what is held up; any word from them sends it on.`;
+  `From Argus: the ${NAMES[role]}'s turn${task ? ` on task ${task.id} (${task.title})` : ''} failed and did not go on by itself. It waits, with whatever waits for it; the rest of the work goes on. The error: ${error}\nWhen you see what the turn needs, write it to ${task ? `task ${task.id} (to: engineer, task: ${task.id})` : 'the Planner'}: your letter sends it on, with your letter, at most twice. Otherwise, or after that, tell the operator in plain words what is held up; any word from them sends it on.`;
 
 /** A turn that starts a fresh session because the old one passed the project's limit of context. */
 export const freshSession = (why: number | 'moved', calls: string[], prompt: string): string =>

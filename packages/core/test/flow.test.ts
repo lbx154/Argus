@@ -1898,6 +1898,71 @@ test('a turn that fails again beside work that goes on is told to the operator, 
   assert.deepEqual([project.status, project.error, project.failures], ['idle', null, []]);
 });
 
+/** A team of one task whose Engineer fails until `cured` says its prompt is enough; the Manager answers each
+ * held turn with `reply` (a letter to task t1, or null to tell the operator). */
+function heldTeam(store: Store, cured: (prompt: string) => boolean, reply: () => string | null, options: FlowOptions = retrying) {
+  const requests: AgentRequest[] = [];
+  const result = (request: AgentRequest, to: string, letters: string[], extra: object = {}) =>
+    ({ callId: 'c', threadId: request.resume ?? `${request.role}-${requests.length}`, completed: true, error: null,
+      handoff: { form: request.form, to, letters, ...extra }, model: 'fake', usage: null, ms: 1 });
+  const flow = new Flow(store, (async request => {
+    requests.push(request);
+    const prompt = String(request.prompt);
+    if (request.role === 'manager') {
+      if (requests.filter(({ role }) => role === 'manager').length === 1) return result(request, 'engineer', [brief]);
+      const letter = /failed and did not go on by itself/.test(prompt) ? reply() : null;
+      return letter ? result(request, 'engineer', [letter], { tasks: [{ task: 't1', after: [] }] }) : result(request, 'operator', ['Held up.']);
+    }
+    if (request.role === 'reviewer') return result(request, 'manager', ['Accepted.']);
+    return cured(prompt) ? result(request, 'reviewer', ['Done.'])
+      : { callId: 'c', threadId: request.resume ?? `e${requests.length}`, completed: false, error: 'flagged', handoff: null, model: null, usage: null, ms: 1 };
+  }) as CallAgent, options);
+  return { flow, requests };
+}
+
+test("the Manager's letter to a failed task sends it on, with the letter, as the operator's word would", async t => {
+  // virtiofs t43: the Manager knew the fix ("deliver the report in parts") and could only tell the operator,
+  // asleep; the work waited 7.4 hours.
+  const { store, id, events } = await setup(t, []);
+  const { flow, requests } = heldTeam(store, prompt => prompt.includes('Deliver it in parts.'), () => 'Deliver it in parts.');
+  await flow.say(id, 'Build it');
+  const project = await flow.settled(id);
+  assert.deepEqual([project.status, project.error, project.failures ?? [], project.tasks[0]?.status], ['idle', null, [], 'closed']);
+  assert.deepEqual(project.sentOn, { t1: 1 });
+  const told = String(requests.find(({ role, prompt }) => role === 'manager' && /failed and did not go on/.test(String(prompt)))?.prompt);
+  assert.match(told, /write it to task t1 \(to: engineer, task: t1\): your letter sends it on, with your letter, at most twice/);
+  assert.ok(events().some(event => event.type === 'sent.on' && event.task === 't1' && event.times === 1));
+});
+
+test('the Manager sends one failed task on twice at most; then it waits for the operator, whose word still sends it on', async t => {
+  const { store, id } = await setup(t, []);
+  let cured = false;
+  const { flow, requests } = heldTeam(store, () => cured, () => 'Try once more.');
+  await flow.say(id, 'Build it');
+  const held = await flow.settled(id);
+  assert.equal(held.status, 'failed');
+  assert.deepEqual(held.failures?.map(({ task }) => task), ['t1']);
+  assert.deepEqual(held.sentOn, { t1: 2 });
+  // Three held letters reached the Manager; only the first two sent the task on.
+  assert.equal(requests.filter(({ role, prompt }) => role === 'manager' && /failed and did not go on/.test(String(prompt))).length, 3);
+  cured = true;
+  const project = await say(flow, id, 'Go on.');
+  assert.deepEqual([project.failures ?? [], project.tasks[0]?.status], [[], 'closed']);
+});
+
+test("held-up work keeps the Manager's timed look, so the Manager can still send it on", async t => {
+  const { store, id } = await setup(t, []);
+  const { flow, requests } = heldTeam(store, () => false, () => null, { ...retrying, reviewEveryMs: 40 });
+  await flow.say(id, 'Build it');
+  const held = await flow.settled(id);
+  assert.equal(held.status, 'failed');
+  const look = () => requests.some(({ role, prompt }) => role === 'manager' && String(prompt).startsWith('From Argus: a look at how the team works'));
+  for (let i = 0; i < 200 && !look(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(look());
+  flow.stop(id);
+  await flow.settled(id);
+});
+
 /** A team of one task whose Engineer works in a session, and fails as long as `fails` says. */
 function sessioned(store: Store, fails: (request: AgentRequest) => boolean) {
   const requests: AgentRequest[] = [];

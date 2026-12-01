@@ -104,6 +104,8 @@ export interface Project {
   questions: Question[];
   /** The failed turns that wait for the operator to resume the work. */
   failures?: Failure[];
+  /** How often the Manager has sent a failed turn on by writing to it, per task id ('planner' for the Planner). */
+  sentOn?: Record<string, number>;
   tasks: Task[];
   /** Letters to the Planner, which it reads as they come. */
   inbox: string[];
@@ -152,6 +154,8 @@ export type FlowEvent =
   /** A session past the project's limit of context, replaced by a fresh one; `calls` hold its record. */
   | { type: 'published'; remote: string; pushed: string[]; rejected: string[]; error?: string }
   | { type: 'letters.delivered'; task: string; role: Role; letters: number }
+  /** The Manager's letter sent a failed turn on (its task's, or the Planner's), the `times`-th time for it. */
+  | { type: 'sent.on'; by: 'manager'; task?: string; role?: Role; times: number }
   | { type: 'session.fresh'; role: Role; task?: string; context: number | 'moved'; calls: string[] }
   | ({ type: 'step'; role: Role; task?: string } & Step)
   | { type: 'status'; status: Status; error?: string };
