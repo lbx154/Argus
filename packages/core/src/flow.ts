@@ -837,7 +837,10 @@ export class Flow {
       project.modelAutomatic ??= true;
       project.model = model;
     }
-    this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error, model, usage, ms });
+    // A turn Argus ended to give it its letters is no failure: its CLI's exit (a SIGTERM) is not recorded as one.
+    const forLetters = !completed && !signal?.aborted && this.delivering.has(session);
+    this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
+      ...forLetters ? { cut: 'letters' as const } : {} });
     if (task && task.status !== 'open') return null;
     if (handoff) {
       const { to, letters, tasks } = handoff;
@@ -862,6 +865,16 @@ export class Flow {
     // a sentence about what they will do next. After a few, it is a failed turn.
     const nudged = turn.nudged ?? 0;
     if (completed && threadId && nudged < NUDGES) return this.call(project, role, task, prompt, { ...turn, refused: error ?? '', nudged: nudged + 1 });
+    // Those few spent, the session itself may be what fails (a reply that keeps outgrowing the model's output
+    // limit, say): where failed calls go on by themselves, the turn goes on once in a new one, at once, before
+    // it holds the work up.
+    if (completed && nudged >= NUDGES && turn.afresh === undefined && this.options.retryFailedAfterMs !== undefined
+      && role !== 'manager' && !turn.look && !signal?.aborted && project.status !== 'stopped') {
+      delete project.sessions[key];
+      this.store.save(project);
+      const { refused: _, nudged: __, ...rest } = turn;
+      return this.call(project, role, task, prompt, { ...rest, afresh: error ?? '' });
+    }
     const again = !completed && !unpaid ? await this.tryAgain(project, role, key, turn, error ?? 'The turn failed.') : null;
     if (again) return this.call(project, role, task, prompt, again);
     if (!signal?.aborted && !turn.look) this.fail(project, role, task, completed ? `The ${role}'s hand-off was refused: ${error}` : error ?? `The ${role}'s turn failed.`, unpaid);

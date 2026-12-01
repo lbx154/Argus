@@ -11,7 +11,7 @@ import { Store, type FlowEvent, type Project, type Question } from '../src/store
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
 import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
-import { packsHome, SKILLS, wikiHome } from '../src/prompts.js';
+import { packsHome, refusedPrompt, SKILLS, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
 
@@ -379,7 +379,17 @@ test("the Engineer's question holds up its task until the operator answers", asy
   assert.equal(store.load(id).status, 'idle');
 });
 
-const refusal = 'Argus refused your hand-off: The turn ended without the hand-off form.\nEnd your turn with the form again, corrected.';
+const refusal = refusedPrompt('The turn ended without the hand-off form.');
+
+test('a turn refused for ending without its form is told its reply may have been cut off at the output limit', () => {
+  // virtiofs t43: the Reviewer put a 45 KB report in its hand-off four times; each reply outgrew Gemini's
+  // 32k-token output limit, lost its form, and was told only that the form was missing.
+  assert.match(refusal, /^Argus refused your hand-off: The turn ended without the hand-off form\.\n/);
+  assert.match(refusal, /cut off/);
+  assert.match(refusal, /in parts over several turns/);
+  assert.match(refusal, /End your turn with the form again, corrected\.$/);
+  assert.doesNotMatch(refusedPrompt('to: must be one of engineer, planner'), /cut off/);
+});
 
 test('a refused hand-off goes back to its writer once, in its session, with why', async t => {
   const { flow, id, requests } = await setup(t, [
@@ -1511,6 +1521,12 @@ test("a backend that cannot take a letter mid-turn gets the Planner's after a wh
   assert.match(engineers[2]!.prompt, /Freeze now: commit the contracts and hand over\./);
   assert.ok(events().some(event => event.type === 'letters.delivered' && event.task === 't2'));
   assert.deepEqual(project.failures ?? [], []);
+  // The turn Argus ended for the letters is recorded as such, not as the CLI's SIGTERM failure.
+  const ends = events().filter(event => event.type === 'call.end' && event.role === 'engineer');
+  const cut = ends.filter(event => event.type === 'call.end' && event.cut === 'letters');
+  assert.equal(cut.length, 1);
+  assert.equal(cut[0]!.type === 'call.end' && cut[0]!.error, null);
+  assert.ok(ends.every(event => event.type !== 'call.end' || event.error === null));
 });
 
 test("a project with a publish remote is pushed there when a task closes, Argus's page on a branch of its own", async t => {
@@ -1811,6 +1827,34 @@ test("the team's letters that wait for the Manager are read in one turn and answ
 });
 
 const retrying = { retryFailedAfterMs: 0 };
+
+test('a turn that keeps ending without its form goes on once in a new session before it holds the work up', async t => {
+  // virtiofs t43: four Reviewer replies in one session each outgrew the output limit; the project then waited
+  // 7.4 hours for the operator. A new session, without the long draft, is what a failed call gets.
+  const { flow, id, requests } = await setup(t, [
+    toEngineer, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' },
+    { role: 'engineer', to: 'reviewer', letter: 'summary.py added' },
+    { role: 'reviewer', to: 'manager', letter: 'Accepted.' },
+    report,
+  ], undefined, retrying);
+  const project = await say(flow, id, 'Build it');
+  assert.deepEqual([project.status, project.error, project.failures ?? []], ['idle', null, []]);
+  const engineers = requests.filter(request => request.role === 'engineer');
+  assert.equal(engineers.length, 5);
+  assert.ok(engineers.slice(1, 4).every(request => request.resume === 'engineer-2'));
+  assert.equal(engineers[4]!.resume, undefined);
+});
+
+test('a turn that ends without its form in its new session too is a failed call', async t => {
+  const steps: Step[] = [toEngineer, ...Array.from({ length: 8 }, (): Step => ({ role: 'engineer' })),
+    { role: 'manager', to: 'operator', letter: 'The Engineer is held up; any word sends it on.' }];
+  const { flow, id, requests } = await setup(t, steps, undefined, retrying);
+  const failed = await say(flow, id, 'Build it');
+  assert.equal(failed.status, 'failed');
+  assert.match(requests.at(-1)!.prompt, /failed and did not go on by itself/);
+  assert.equal(failed.error, "The engineer's hand-off was refused: The turn ended without the hand-off form.");
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 8);
+});
 
 test('a failed turn goes on once by itself, and no one need hear of a failure that passed', async t => {
   const { flow, id, requests } = await setup(t, [
