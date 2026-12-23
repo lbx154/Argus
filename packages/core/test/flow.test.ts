@@ -422,6 +422,37 @@ for (const batch of [false, true]) test(`the first saved task consumes its Manag
   assert.deepEqual(next.requests.map(request => request.role), ['engineer', 'manager']);
 });
 
+for (const to of ['manager', 'planner'] as const) test(`a task's first closed snapshot includes its letter to the ${to}`, async t => {
+  const controller = new AbortController();
+  const start: Step[] = to === 'manager' ? [toEngineer] : [
+    { role: 'manager', to: 'planner', letter: 'Schedule it.' },
+    { role: 'planner', to: 'engineer', letter: brief },
+  ];
+  const { flow, id, store, home } = await setup(t, [...start,
+    { role: 'engineer', to, letter: 'Final calculation.' },
+  ], controller);
+  let closed!: Project;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.closed') { closed = store.load(id); controller.abort(); }
+  });
+  await say(flow, id, 'Compute it.');
+  assert.equal(closed.tasks[0]?.status, 'closed');
+  assert.equal(closed.forManager?.length, 1);
+  assert.equal(closed.inbox.length, to === 'planner' ? 1 : 0);
+  const fresh = new Store(home);
+  fresh.save(closed);
+  const next = agent(to === 'manager' ? [report] : [noted, { role: 'planner', to: 'planner', letter: '' }]);
+  const restarted = new Flow(fresh, next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.deepEqual(done.forManager, []);
+  assert.deepEqual(next.requests.map(r => r.role).sort(), to === 'planner' ? ['manager', 'planner'] : ['manager']);
+  for (const request of next.requests) assert.match(request.prompt, /Final calculation/);
+});
+
 test('an interruption after recording an answer preserves the answer and wakes its task on restart', async t => {
   const { flow, id, store, home } = await setup(t, [toEngineer, { role: 'engineer', to: 'operator', letter: 'Which column?' }]);
   const asked = await say(flow, id, 'Compute a total');

@@ -546,16 +546,17 @@ export class Flow {
           (project.beside ??= []).push(copied(role, to, task, letter));
         }
         break;
-      case 'planner':
-        this.close(project, task, role, letter);
-        project.inbox.push(handedTo(role, task, letter));
-        // The Manager keeps the whole in view: every task that closes reaches it too, accepted or not.
-        this.tellManager(project, closedTo(role, task, letter, this.pace(project)));
+      case 'planner': case 'manager': {
+        const finish = this.stageClose(project, task, role, letter);
+        const result = handedTo(role, task, letter);
+        if (to === 'planner') project.inbox.push(result);
+        // The closing snapshot must already include the result and any copy to the Manager.
+        const queued = this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) : result);
+        finish();
+        if (to === 'manager') await this.handOver(project, queued);
+        else this.notifyManager(project, queued);
         break;
-      case 'manager':
-        this.close(project, task, role, letter);
-        await this.writeToManager(project, handedTo(role, task, letter));
-        break;
+      }
       case 'operator':
         this.ask(project, role, task, letter);
     }
@@ -641,17 +642,22 @@ export class Flow {
   }
 
   /** A letter to the Manager stays in the record until a Manager turn takes it. */
-  private writeToManager(project: Project, letter: ManagerLetter): Promise<HandOff | null> {
-    if (typeof letter === 'string') letter = { text: letter, input_id: randomUUID() };
+  private queueManager(project: Project, text: string): ManagerLetter {
+    const letter = { text, input_id: randomUUID() };
     (project.forManager ??= []).push(letter);
-    this.store.save(project);
-    return this.handOver(project, letter);
+    return letter;
   }
 
   /** Sends a team or host letter to the Manager alongside work under way. */
-  private tellManager(project: Project, letter: ManagerLetter): void {
+  private tellManager(project: Project, text: string): void {
+    const letter = this.queueManager(project, text);
+    this.store.save(project);
+    this.notifyManager(project, letter);
+  }
+
+  private notifyManager(project: Project, letter: ManagerLetter): void {
     try {
-      void this.writeToManager(project, letter).catch(error => {
+      void this.handOver(project, letter).catch(error => {
         try { if (!this.options.signal?.aborted) this.fail(project, 'manager', null, String(error)); } catch { /* store gone */ }
       });
     } catch { /* store gone */ }
@@ -745,7 +751,11 @@ export class Flow {
       this.store.save(project);
     }
     else if (to === 'operator') this.ask(project, 'planner', null, read(handoff));
-    else if (to === 'manager') await this.writeToManager(project, handedTo('planner', null, read(handoff)));
+    else if (to === 'manager') {
+      const queued = this.queueManager(project, handedTo('planner', null, read(handoff)));
+      this.store.save(project);
+      await this.handOver(project, queued);
+    }
   }
 
   /** The Planner ends an open task, its letter the task's last word: the turn under way stops (close ends its
@@ -754,7 +764,8 @@ export class Flow {
   private withdraw(project: Project, id: string, letter: string): void {
     const task = openTasks(project).find(task => task.id === id);
     if (!task) return this.returnLetter(project, 'planner', id, letter);
-    this.close(project, task, 'planner', letter);
+    const finish = this.stageClose(project, task, 'planner', letter);
+    finish();
   }
 
   /** A letter stays on its task till a turn that read it ends; a backend that takes one reads it as it goes. */
@@ -1048,12 +1059,24 @@ export class Flow {
     this.store.save(project);
   }
 
-  /** A letter out of the task closes it, and stays on it as its last word; its sessions end, and
-   * everything they left running. */
-  private close(project: Project, task: Task, from: Role, letter: string): void {
-    for (const { from, text } of task.unread ?? []) this.returnLetter(project, from, task.id, text);
+  /** Queue the unread mail with the change of holder. Commit the close only once
+   * its caller has queued the result, before notifying anyone or ending sessions. */
+  private stageClose(project: Project, task: Task, from: Role, letter: string): () => void {
+    const returned: ManagerLetter[] = [];
+    for (const note of task.unread ?? []) {
+      const text = unread(task.id, note.text);
+      if (note.from === 'manager') returned.push(this.queueManager(project, text));
+      else project.inbox.push(text);
+    }
     delete task.unread;
     Object.assign(task, { status: 'closed', note: { from, text: letter } });
+    return () => {
+      this.finishClose(project, task);
+      for (const waiting of returned) this.notifyManager(project, waiting);
+    };
+  }
+
+  private finishClose(project: Project, task: Task): void {
     this.record(project, { type: 'task.closed', task: task.id });
     if (typeof task.place === 'object') {
       try {
