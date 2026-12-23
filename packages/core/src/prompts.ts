@@ -3,7 +3,7 @@
 // sent only what is new. What each hand-off field means is in the form's own schema, not here.
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs';
-import { cpus, loadavg, totalmem } from 'node:os';
+import { availableParallelism, cpus, loadavg, totalmem } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEPT, type Role } from './types.js';
@@ -167,12 +167,14 @@ const letters = (role: Role): string => [
  * workspace's disk nor the team's processes, so the disk is said here. */
 function machine(workdir: string): string {
   const count = cpus().length;
+  const available = availableParallelism();
+  const limit = available < count ? `${available} logical CPUs available to this process, host has ` : '';
   const load = loadavg()[0]!;
   const gpus = process.env.CUDA_VISIBLE_DEVICES;
   const gib = (blocks: number, size: number): number => Math.round(blocks * size / 2 ** 30);
   let disk = '';
   try { const { bavail, blocks, bsize } = statfsSync(workdir); disk = `; the workspace's disk: ${gib(bavail, bsize)} GiB free of ${gib(blocks, bsize)}`; } catch { /* no workspace yet */ }
-  return `${count} logical CPUs (load ${load.toFixed(1)}, about ${Math.max(0, count - load).toFixed(0)} free), ${Math.round(totalmem() / 2 ** 30)} GiB of memory${disk}; project GPUs: CUDA_VISIBLE_DEVICES=${(gpus ?? '(unset)') || '(none)'}.`;
+  return `${limit}${count} logical CPUs (load ${load.toFixed(1)}, about ${Math.max(0, count - load).toFixed(0)} free), ${Math.round(totalmem() / 2 ** 30)} GiB of memory${disk}; project GPUs: CUDA_VISIBLE_DEVICES=${(gpus ?? '(unset)') || '(none)'}.`;
 }
 
 export const managerPrompt = (message: string, resumed: boolean): string => resumed ? message : section('Message', message);
