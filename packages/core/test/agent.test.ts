@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { schemaErrors } from '@argus/contracts';
 import { quoteTokenUsage } from '@argus/runtime';
 import { formSchema, judge } from '../src/agent/handoff.js';
+import { copilot } from '../src/agent/copilot.js';
+import { pi } from '../src/agent/pi.js';
 import { agentEnv, confine, privatePath, sandboxed } from '../src/agent/sandbox.js';
 import { writing } from '../src/agent/steps.js';
 import { BACKENDS, callAgent, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
@@ -241,6 +243,26 @@ for (const backend of BACKENDS) {
     }
   });
 }
+
+test('copilot and pi: a role that only reads may run a check under bubblewrap, and only there', () => {
+  const calls = join(root, 'argus', 'calls');
+  mkdirSync(calls, { recursive: true });
+  const tools = (backend: typeof copilot, access: Access, confined: boolean): string[] | undefined => {
+    const { args } = backend({ backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access, callsDir: calls, usageFile: '' },
+      { confined, schema: formSchema('review'), stem: join(calls, 'tools') });
+    const at = args.indexOf('--tools');
+    return (args.find(arg => arg.startsWith('--available-tools='))?.slice(18) ?? (at < 0 ? undefined : args[at + 1]))?.split(',');
+  };
+  for (const backend of [copilot, pi]) {
+    const [inside, outside] = [tools(backend, 'read', true)!, tools(backend, 'read', false)!];
+    assert.deepEqual([inside.includes('bash'), outside.includes('bash')], [true, false]);
+    for (const list of [inside, outside]) {
+      assert.ok(list.includes('hand_off'));
+      assert.ok(!list.some(name => ['edit', 'write', 'create', 'apply_patch'].includes(name)));
+    }
+    assert.equal(tools(backend, 'write', true), undefined);
+  }
+});
 
 test('copilot: a first turn cut off keeps its session and what it spent', { timeout: 30_000 }, async () => {
   const server = createServer().listen(0, '127.0.0.1').unref();

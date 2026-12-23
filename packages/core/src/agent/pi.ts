@@ -9,7 +9,7 @@ import type { StartBackend } from './call.js';
 import { handOffTool } from './handoff.js';
 import { said, thought, used } from './steps.js';
 
-export const pi: StartBackend = (request, { schema, stem }) => {
+export const pi: StartBackend = (request, { confined, schema, stem }) => {
   const tool = handOffTool(schema);
   const extension = `${stem}.pi.mjs`;
   writeFileSync(extension, [
@@ -20,8 +20,9 @@ export const pi: StartBackend = (request, { schema, stem }) => {
     '--mode', 'json', '--extension', extension,
     ...request.model ? ['--model', request.model] : [],
     ...request.effort ? ['--thinking', request.effort] : [],
-    // A turn that may not write sees only the tools that read.
-    ...request.access === 'read' ? ['--tools', `read,grep,find,ls,${tool.name}`] : [],
+    // A turn that may not write sees only the tools that read, and inside bubblewrap, where its
+    // workdir is mounted read-only, the shell, so that a Reviewer can rerun a check.
+    ...request.access === 'read' ? ['--tools', `read,grep,find,ls,${confined ? 'bash,' : ''}${tool.name}`] : [],
     ...request.resume ? ['--session', request.resume] : [],
   ];
   let threadId: string | null = null;

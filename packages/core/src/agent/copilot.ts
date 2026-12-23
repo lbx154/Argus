@@ -29,9 +29,10 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
     ...request.model ? ['--model', request.model] : [],
     ...request.effort ? ['--reasoning-effort', request.effort] : [],
     // Inside bubblewrap the sandbox is bubblewrap's; outside it, copilot's own path checks. A
-    // turn that may not write sees only the tools that read.
+    // turn that may not write sees only the tools that read, and inside bubblewrap, where its
+    // workdir is mounted read-only, the shell, so that a Reviewer can rerun a check.
     request.access === 'write' && confined ? '--yolo' : '--allow-all-tools',
-    ...request.access === 'read' ? [`--available-tools=view,rg,glob,${tool.name}`] : [],
+    ...request.access === 'read' ? [`--available-tools=view,rg,glob,${confined ? 'bash,read_bash,stop_bash,' : ''}${tool.name}`] : [],
     ...[...request.readDirs ?? [], ...request.writeDirs ?? []].flatMap(dir => ['--add-dir', dir]),
     '--plugin-dir', plugin,
     ...request.resume ? [`--resume=${request.resume}`] : [],
