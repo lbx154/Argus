@@ -69,12 +69,12 @@ async function main(): Promise<void> {
     ...(values['preview-url'] !== undefined ? { previewUrl: values['preview-url'] } : {}),
     web: resolve(values.web ?? fileURLToPath(new URL('../web', import.meta.url))),
   }).catch((error: unknown) => { release(); throw error; });
+  const stop = (): void => { void served.close().finally(release); };
+  process.once('SIGINT', stop).once('SIGTERM', stop);
   process.stdout.write(`Argus is at ${served.url}/?token=${encodeURIComponent(token)}\n`);
   process.stdout.write('Work stops when this process exits; the next start resumes projects that were running. Closing the browser leaves work running.\n');
   const missing = notInstalled(backend);
   if (missing) process.stdout.write(`${missing}, then sign in to it.\n`);
-  const stop = (): void => { void served.close().finally(release); };
-  process.once('SIGINT', stop).once('SIGTERM', stop);
 }
 
 /** The token made on the first start and kept, so a restart leaves the open pages signed in. The

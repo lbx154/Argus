@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -152,6 +152,24 @@ async function previewEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
   if (process.platform === 'linux') await symlink(launcher('bwrap')[0]!, join(home, 'bwrap'));
   return { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot };
 }
+
+test('stopping the CLI at its first ready message releases the state root', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-ready-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  // Deliver the signal at the write itself so the result is independent of parent scheduling.
+  const stop = `const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (chunk, ...args) => {
+      if (String(chunk).startsWith('Argus is at ')) process.kill(process.pid, 'SIGTERM');
+      return write(chunk, ...args);
+    };`;
+  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stop),
+    'packages/core/dist/argus.mjs', '--port', '0'], {
+    env: { ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'ready-test' }, timeout: 20_000, encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr || String(run.signal));
+  assert.match(run.stdout, /Argus is at/);
+  await assert.rejects(stat(join(home, 'owner.json')), { code: 'ENOENT' });
+});
 
 test('the CLI accepts --preview-url and rejects that origin at the cockpit API, without a backend installed', { timeout: 15_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-cli-'));
