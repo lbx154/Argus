@@ -2378,6 +2378,11 @@ test('a task opened after the workspace task closed still gets a worktree while 
   t2Hold.open();
   assert.equal((await done).status, 'idle');
   assert.equal(boxAt(t2Token), undefined);
+  // The final size measurement writes PROGRESS.md after the last turn. Let it
+  // finish before the fixture directory is cleaned up.
+  await flow['progress'].measured();
+  const page = readFileSync(join(flow.store.dir(id), 'PROGRESS.md'), 'utf8');
+  for (const task of ['t2', 't3']) assert.match(page, new RegExp(`- ${task}: \\d+ MiB,`));
 });
 
 test('PROGRESS.md strips duplicate task-id prefixes and marks unstarted tasks as waiting for their dependencies', async t => {
