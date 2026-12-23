@@ -1570,6 +1570,29 @@ for (const failure of ['thrown', 'unpaid']) test(`a pending letter timer cannot 
   assert.ok(!events().some(event => event.type === 'call.end' && event.cut));
 });
 
+test('a failed timed interrupt leaves the letter for the next turn and reports the error', async t => {
+  const held = gate(), attempted = gate();
+  const { flow, id, requests, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: held.shut, to: 'reviewer', letter: 'Check the work.' },
+    { role: 'manager', to: 'engineer', letter: 'Read the second table.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'reviewer', to: 'manager', letter: 'Checked.' }, report,
+  ], undefined, { deliverLettersAfterMs: 1 });
+  let diagnostic = '';
+  t.mock.method(process.stderr, 'write', (text: string | Uint8Array) => { diagnostic += text; return true; });
+  callAgent.interrupt = async () => { attempted.open(); throw new Error('cannot interrupt CLI'); };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'More data.');
+  await attempted.shut;
+  await tick();
+  held.open();
+  const done = await flow.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.match(requests.find(request => request.role === 'reviewer')!.prompt, /Read the second table/);
+  assert.match(diagnostic, /cannot interrupt CLI/);
+});
+
 test('a turn that finished before its letter timer cancels it instead of interrupting the next turn early', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = gate(), second = gate();

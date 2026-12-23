@@ -757,14 +757,23 @@ export class Flow {
     const timer = setTimeout(async () => {
       const delivery = this.delivering.get(session);
       if (delivery?.timer !== timer) return;
-      if (signal?.aborted || !this.running.has(session) || !task.unread?.includes(note) || !this.callAgent.interrupt) {
+      if (signal?.aborted || !this.running.has(session) || !task.unread?.includes(note)) {
         this.delivering.delete(session);
         return;
       }
       const role = task.holder, letters = task.unread.length;
-      delivery.interrupt = this.callAgent.interrupt(session);
-      if (await delivery.interrupt) this.record(project, { type: 'letters.delivered', task: task.id, role, letters });
-      else if (this.delivering.get(session) === delivery) this.delivering.delete(session);
+      delivery.interrupt = (async () => {
+        let interrupted = false;
+        try {
+          interrupted = await this.callAgent.interrupt?.(session) ?? false;
+          if (interrupted) this.record(project, { type: 'letters.delivered', task: task.id, role, letters });
+        } catch (error) {
+          // The unread letter is already saved. A timer failure must not bring down the server.
+          process.stderr.write(`${session}: timed letter delivery failed: ${String(error)}\n`);
+        }
+        return interrupted;
+      })();
+      if (!await delivery.interrupt && this.delivering.get(session) === delivery) this.delivering.delete(session);
     }, wait);
     this.delivering.set(session, { timer });
   }
