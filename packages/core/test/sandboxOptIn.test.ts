@@ -100,6 +100,8 @@ process.exitCode = 1;
   assert.doesNotMatch(tools, /bash|shell|edit|write|create|apply_patch/);
   assert.match(actual.prompt, /no file or process isolation/i);
   assert.doesNotMatch(actual.prompt, /In the sandbox, ~ is private/);
+  assert.doesNotMatch(actual.prompt, /curl -s .*ARGUS_LETTERS/);
+  assert.match(actual.prompt, /no command tool.*hand.off/i);
   assert.equal(actual.flag, undefined);
   await cli.close();
   assert.equal(blocked().status, 1);
