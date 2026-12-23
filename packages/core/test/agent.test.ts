@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
@@ -131,8 +132,45 @@ test('under bubblewrap a native CLI can run skills with Argus’s Node in a priv
   const argv = confine(['/bin/true'], {
     backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access: 'read', callsDir: '', usageFile: '',
   });
-  assert.equal(argv[argv.lastIndexOf(node) - 2], '--ro-bind-try');
+  const at = argv.indexOf(node);
+  assert.deepEqual(argv.slice(at - 1, at + 2), ['--ro-bind', node, '/run/argus/bin/node']);
   assert.ok(!argv.includes(join(home, '.nvm')));
+});
+
+test('a native shell in either role uses the running Node and sees only its project and login', { skip: !sandboxed() && 'requires bubblewrap' }, () => {
+  const state = join(root, 'argus');
+  const own = join(state, 'projects', 'own');
+  const other = join(state, 'projects', 'other');
+  const skills = join(state, 'skills');
+  const legacy = join(work, 'legacy');
+  for (const dir of [own, other, skills, legacy, join(home, '.copilot')]) mkdirSync(dir, { recursive: true });
+  for (const file of [join(home, 'unrelated-login'), join(home, '.copilot', 'config.json'), join(state, 'web-token'),
+    join(other, 'record'), join(own, 'record'), join(work, 'source')]) writeFileSync(file, 'test');
+  writeFileSync(join(legacy, 'node'), '#!/bin/sh\necho v12\n', { mode: 0o755 });
+  for (const access of ['read', 'write'] as const) {
+    const env = { PATH: `${legacy}${delimiter}${process.env.PATH}` };
+    const [file, ...args] = confine(['/bin/sh', '-ec', `
+      node --version
+      test -r "$HOME/.copilot/config.json" && test -r "$ARGUS_HOME/projects/own/record" || exit 11
+      test ! -e "$HOME/unrelated-login" && test ! -e "$ARGUS_HOME/web-token" || exit 12
+      test ! -e "$ARGUS_HOME/projects/other" && test -z "$GH_TOKEN$MY_SECRET" || exit 13
+      test "$(cat source)" = test && test -n "$COPILOT_GITHUB_TOKEN" || exit 14
+      if (echo bad > "$ARGUS_HOME/projects/own/record") 2>/dev/null; then exit 15; fi
+      if [ "$1" = read ]; then
+        if (echo bad > source) 2>/dev/null || touch created 2>/dev/null || touch "$ARGUS_HOME/skills/new" 2>/dev/null; then exit 16; fi
+      else
+        touch created "$ARGUS_HOME/skills/new"
+      fi
+      echo ok > /tmp/check
+    `, 'test', access], {
+      backend: 'copilot', role: access === 'read' ? 'reviewer' : 'engineer', form: access === 'read' ? 'review' : 'engineer',
+      cwd: work, access, prompt: '', env, readDirs: [own], writeDirs: [skills], callsDir: own, usageFile: '',
+    });
+    const result = spawnSync(file!, args, { env: { ...agentEnv('copilot'), ...env }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), process.version);
+    assert.equal(readFileSync(join(work, 'source'), 'utf8'), 'test');
+  }
 });
 
 test('under bubblewrap codex reads the files its config names, however the config quotes them', { skip: process.platform !== 'linux' && 'Linux only' }, t => {

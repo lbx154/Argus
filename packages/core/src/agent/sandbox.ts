@@ -165,6 +165,12 @@ function gitCommonDir(cwd: string): string[] {
 }
 
 const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/sys'];
+// Give skills this process's Node even when a native CLI needs no interpreter and PATH
+// selects an older system Node. No other executable from the installation comes with it.
+const nodeRuntime = (path: string | undefined): string[] => [
+  '--ro-bind', real(process.execPath), '/run/argus/bin/node',
+  '--setenv', 'PATH', ['/run/argus/bin', path].filter(Boolean).join(delimiter),
+];
 
 /** `argv` under bubblewrap, seeing only what the call is given. */
 export function confine(argv: string[], request: AgentRequest, temp?: string): string[] {
@@ -181,8 +187,6 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
   const passed = args.filter(arg => isAbsolute(arg) && existsSync(arg)).map(real);
   const readable = outermost([
     ...SYSTEM, installRoot(executable), ...interpreter(executable), ...gitCommonDir(cwd), ...passed,
-    // Bundled skills run on Node even when a native CLI needs no interpreter and Node lives under HOME.
-    real(process.execPath),
     // The resolver file, where /etc/resolv.conf points outside /etc.
     ...[real('/etc/resolv.conf')].filter(target => target !== '/etc/resolv.conf' && isFile(target)),
   ]).filter(path => !given.some(dir => within(path, real(dir))));
@@ -223,6 +227,7 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
     '--proc', '/proc', '--dev-bind', '/dev', '/dev', '--tmpfs', '/dev/shm',
     ...temp ? ['--bind', temp, '/tmp'] : ['--tmpfs', '/tmp'],
     ...ordered.flatMap(([source, target, writable]) => [writable ? '--bind-try' : '--ro-bind-try', source, target]),
+    ...nodeRuntime(request.env?.PATH ?? process.env.PATH),
     // The sandbox ends with the CLI, and everything in it: a session's CLI outlives what it started.
     '--setenv', 'TMPDIR', '/tmp', '--setenv', 'XDG_CACHE_HOME', join(homedir(), '.cache'), '--setenv', 'npm_config_cache', join(homedir(), '.cache', 'npm'),
     '--chdir', cwd, '--', executable, ...args,
