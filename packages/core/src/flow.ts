@@ -289,8 +289,8 @@ export class Flow {
   /** The operator's answer to one of the open questions goes to whoever asked it. */
   answer(id: string, asked: Question, text: string, attachments?: UploadedAttachment[]): void {
     const project = this.project(id);
-    const at = project.questions.findIndex(({ task, question }) => task === asked.task && question === asked.question);
-    if (at < 0) throw new Error(`${id} has no such open question`);
+    const at = project.questions.findIndex(({ task, role, question }) => task === asked.task && role === asked.role && question === asked.question);
+    if (at < 0 || asked.task && !openTasks(project).some(task => task.id === asked.task)) throw new Error(`${id} has no such open question`);
     const [question] = project.questions.splice(at, 1) as [Question];
     const message: OperatorMessage = { text, ...attachments?.length ? { attachments } : {} };
     // Removing a question without saving its answer would strand the asker on restart.
@@ -1087,6 +1087,7 @@ export class Flow {
       else project.inbox.push(text);
     }
     delete task.unread;
+    project.questions = project.questions.filter(question => question.task !== task.id);
     Object.assign(task, { status: 'closed', note: { from, text: letter } });
     // Revoke access now. A later write of this plan or any of its events can fail.
     this.taskStops.get(task)?.abort();

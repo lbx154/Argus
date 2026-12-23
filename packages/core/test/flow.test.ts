@@ -1862,6 +1862,20 @@ for (const failure of ['throw', 'result']) test(`withdrawal during the retry del
   assert.equal(done.status, 'idle');
 });
 
+test('a withdrawal closes its open question and refuses a delayed answer', async t => {
+  const { store, id, flow } = await setup(t, [{ role: 'planner', to: 'engineer', letters: ['Already solved.'],
+    tasks: [{ task: 't1', after: [], withdraw: true }] }]);
+  const question: Question = { role: 'engineer', task: 't1', question: 'Which table?' };
+  store.save({ ...store.load(id), status: 'working', questions: [question], inbox: ['Review plan.'],
+    tasks: [{ id: 't1', title: 'Table', objective: 'Inspect', status: 'open', holder: 'engineer', from: 'planner', note: null }] });
+  flow.resume(id);
+  const done = await flow.settled(id);
+  assert.deepEqual(done.questions, []);
+  assert.equal(done.status, 'idle');
+  assert.throws(() => flow.answer(id, question, 'Use B.'), /no such open question/);
+  assert.deepEqual(store.load(id).tasks[0]!.note, { from: 'planner', text: 'Already solved.' });
+});
+
 test('a task closed during setup cannot start its backend', async t => {
   const { store, id, requests, callAgent, events } = await setup(t, [toEngineer]);
   const flow = new Flow(store, callAgent, { onEvent: event => {

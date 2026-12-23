@@ -1102,6 +1102,21 @@ test('a model tried or a draft rewritten counts in what was spent, but not as wh
   assert.deepEqual([after.last_call?.model, after.roles.find(role => role.role === 'manager')?.model], ['fake-model', 'fake-model']);
 });
 
+test('a stale question on a closed legacy task cannot overwrite the closing letter', async t => {
+  const { store, post, requests } = await setup(t, []);
+  const project = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  project.status = 'asking';
+  project.tasks.push({ id: 't1', title: 'Tables', objective: 'Inspect', status: 'closed', holder: 'engineer', from: 'planner',
+    note: { from: 'planner', text: 'No more work.' } });
+  project.questions.push({ role: 'engineer', task: 't1', question: 'Which table?' });
+  store.save(project);
+  const reply = await post(`/api/projects/${project.id}/decisions/engineer-t1/resolve`, { note: 'Use B.' });
+  assert.equal(reply.status, 409);
+  assert.equal((await reply.json() as { code: string }).code, 'question_closed');
+  assert.deepEqual(store.load(project.id).tasks, project.tasks);
+  assert.equal(requests.length, 0);
+});
+
 test('deleting a project waits for an interrupted model probe to finish recording its charge', async t => {
   let release!: () => void;
   const until = new Promise<void>(resolve => { release = resolve; });
