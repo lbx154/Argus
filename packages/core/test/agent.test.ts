@@ -12,7 +12,7 @@ import { quoteTokenUsage } from '@argus/runtime';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { copilot } from '../src/agent/copilot.js';
 import { pi } from '../src/agent/pi.js';
-import { agentEnv, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
+import { agentEnv, checkSandbox, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
 import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { writing } from '../src/agent/steps.js';
 import { BACKENDS, callAgent, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
@@ -144,6 +144,10 @@ test('under bubblewrap a native CLI can run skills with Argus’s Node in a priv
   const at = argv.indexOf(node);
   assert.deepEqual(argv.slice(at - 1, at + 2), ['--ro-bind', node, '/run/argus/bin/node']);
   assert.ok(!argv.includes(join(home, '.nvm')));
+});
+
+test('the startup probe reports tools missing on the sandbox PATH', { skip: process.platform !== 'linux' }, async () => {
+  assert.deepEqual(await checkSandbox(), ['git', 'python3', 'rg', 'g++', 'lean', 'gp', 'SAT solver']);
 });
 
 test('a native shell in either role uses the running Node and sees only its project and login', async t => {

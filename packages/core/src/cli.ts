@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { callAgent } from './agent/call.js';
-import { notInstalled, sandboxed } from './agent/sandbox.js';
+import { checkSandbox, notInstalled } from './agent/sandbox.js';
 import { serve } from './serve/index.js';
 import { add, catalog, installed, remove } from './packs.js';
 import { Store } from './store.js';
@@ -53,7 +53,8 @@ async function main(): Promise<void> {
   }
   const backend = values.backend as Backend;
   if (!BACKENDS.includes(backend)) throw new Error(`--backend must be one of ${BACKENDS.join(', ')}`);
-  await sandboxed();
+  const absent = await checkSandbox();
+  if (absent.length) process.stderr.write(`Optional tools missing in the Linux sandbox include ${absent.join(', ')}. Install those needed for your project before starting work.\n`);
   const store = new Store();
   const release = store.own();
   // A new operator's library begins as the starter library; an upgrade adds only what is new to it.

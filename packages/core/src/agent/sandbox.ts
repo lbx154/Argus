@@ -12,20 +12,28 @@ import type { AgentRequest, Backend } from '../types.js';
 
 
 const NAMESPACES = ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc'];
-let bwrap: Promise<boolean> | undefined;
-/** Share one launch probe. A failed Linux sandbox never falls back to running a role on the host. */
-export function sandboxed(): Promise<boolean> {
-  if (process.platform !== 'linux') return Promise.resolve(false);
-  return bwrap ??= new Promise<boolean>((resolve, reject) => {
+let bwrap: Promise<string[]> | undefined;
+/** Share one launch probe. Its result lists optional commands missing from the sandbox. */
+export function checkSandbox(): Promise<string[]> {
+  if (process.platform !== 'linux') return Promise.resolve([]);
+  return bwrap ??= new Promise<string[]>((resolve, reject) => {
     // Binding / recursively also remounts unrelated host filesystems. Exercise the role's
     // namespaces and Node with system software alone, before opening a project or its login.
     const child = execFile('bwrap', [
       ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
       ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...runtimeTools(process.env.PATH),
-      '--', '/run/argus/bin/node', '--version',
+      '--', '/bin/sh', '-ec', `
+        node --version
+        for tool do command -v "$tool" >/dev/null || echo "$tool"; done
+        for solver in minisat cryptominisat5 cadical kissat z3; do
+          if command -v "$solver" >/dev/null; then exit 0; fi
+        done
+        echo 'SAT solver'
+      `, 'argus', 'git', 'python3', 'rg', 'g++', 'lean', 'gp',
     ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
       clearTimeout(timer);
-      if (!error && stdout.trim() === process.version) return resolve(true);
+      const [version, ...missing] = stdout.trim().split(/\r?\n/);
+      if (!error && version === process.version) return resolve(missing);
       const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
       reject(new Error(`Bubblewrap probe failed (${why}). Linux roles require a working bwrap.`));
     });
@@ -38,6 +46,12 @@ export function sandboxed(): Promise<boolean> {
       child.unref();
     }, 10_000);
   });
+}
+
+/** A failed Linux sandbox never falls back to running a role on the host. */
+export async function sandboxed(): Promise<boolean> {
+  await checkSandbox();
+  return process.platform === 'linux';
 }
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
