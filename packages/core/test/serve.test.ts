@@ -275,6 +275,34 @@ test('a recorded request is accepted again without another message or Manager ca
   assert.equal((await get<ConversationPage>(`/api/projects/${work.id}/conversation`)).rows.filter(row=>row.type==='ui.operator').length,1);
 });
 
+for (const restart of [false, true]) test(`a saved request missing its event survives ${restart ? 'restart' : 'an immediate retry'} without a duplicate turn`, async t => {
+  const { home, store, post, requests } = await setup(t, [{ role: 'manager', to: 'operator', letter: 'Done once.' }]);
+  const { id } = store.create({ request: '', workdir: '', backend: 'codex', model: null });
+  const path = `/api/projects/${id}/message/stream`;
+  const input = { text: 'Use the original data.', request_id: 'kept' };
+  const broken = t.mock.method(store, 'append', () => { throw new Error('disk full after saving the queue'); });
+  const failure = await frames(await post(path, input));
+  assert.equal(failure.at(-1)?.type, 'error');
+  broken.mock.restore();
+  assert.deepEqual(store.load(id).forManager, [input]);
+  assert.equal(requests.length, 0);
+  const next = agent([{ role: 'manager', to: 'operator', letter: 'Done once.' }]);
+  const server = restart && await serve({ store: new Store(home), callAgent: next.callAgent, backend: 'codex', model: null, port: 0, web: home });
+  if (server) {
+    t.after(() => server.close());
+    await eventually(async () => store.load(id), project => !project.forManager?.length);
+  }
+  const retry = () => server ? fetch(server.url + path, { method: 'POST', body: JSON.stringify({ ...input, text: 'Changed body' }) })
+    : post(path, { ...input, text: 'Changed body' });
+  await Promise.all([retry(), retry()].map(async response => frames(await response)));
+  const calls = [...requests, ...next.requests];
+  assert.deepEqual(calls.map(call => call.prompt), ['## Message\nUse the original data.']);
+  assert.deepEqual(store.load(id).forManager, []);
+  const messages = readEvents(store, id).filter(event => event.type === 'message' && event.request_id === input.request_id);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.type === 'message' && messages[0].text, input.text);
+});
+
 test('simultaneous POSTs with one identity record one message and call the Manager once', async t => {
   let finish!: () => void;const until=new Promise<void>(resolve=>{finish=resolve;});
   const {store,post,get,requests}=await setup(t,[{role:'manager',to:'operator',letter:'One reply',until}]);

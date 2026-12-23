@@ -17,7 +17,7 @@ import type { Access, AgentResult, CallAgent, Form, HandOff, Role } from './type
 import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { keep, titleOf, under } from './serve/files.js';
-import { nameLegacyInputs } from './inputs.js';
+import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree } from './worktrees.js';
 import { Progress } from './progress.js';
 import { PROGRESS_BRANCH, publish } from './publish.js';
@@ -248,19 +248,21 @@ export class Flow {
   say(id: string, text: string, { request_id = randomUUID(), attachments }: Omit<OperatorMessage, 'text'> = {}): Promise<HandOff | null> {
     const project = this.project(id);
     // The message is named: the Manager's turn on it, and the letter that answers it, name it in turn.
-    const message: OperatorMessage = { text, request_id, ...attachments?.length ? { attachments } : {} };
+    // A client may retry between the queue save and its receipt. The saved body owns the id.
+    const saved = project.forManager?.find((letter): letter is OperatorMessage => typeof letter !== 'string' && letter.request_id === request_id);
+    const message: OperatorMessage = saved ?? { text, request_id, ...attachments?.length ? { attachments } : {} };
     // A message to a stopped project takes the place of the operator's the stop left unanswered, not
     // of one sent since that a Manager turn is taking; the team's letters wait for Resume.
     const taking = (this.handing.get(project) ?? []).map(entry => entry.letter);
-    const replaced = project.status === 'stopped' ? (project.forManager ?? []).filter(letter => typeof letter !== 'string' && !letter.input_id && !taking.includes(letter)) : [];
+    const replaced = !saved && project.status === 'stopped' ? (project.forManager ?? []).filter(letter => typeof letter !== 'string' && !letter.input_id && !taking.includes(letter)) : [];
     if (replaced.length) project.forManager = project.forManager!.filter(letter => !replaced.includes(letter));
     // The project's request is its first message, or the one that took that one's place.
     if (!project.request || replaced.some(letter => typeof letter !== 'string' && letter.request_id === project.requestId)) {
-      Object.assign(project, { request: text, requestId: request_id });
+      Object.assign(project, { request: message.text, requestId: request_id });
     }
     // The request and the work it queues must survive in the same project snapshot.
-    (project.forManager ??= []).push(message);
-    this.record(project, { type: 'message', from: 'operator', ...message });
+    if (!saved) (project.forManager ??= []).push(message);
+    if (!saved || missingReceipts(this.store, id, [saved]).length) this.record(project, { type: 'message', from: 'operator', ...message });
     if (project.status !== 'stopped') this.retry(project, message);
     return this.handOver(project, message);
   }
@@ -310,11 +312,11 @@ export class Flow {
     if (project.failures?.length) Object.assign(project, { failures: [], error: null });
     if (project.status === 'failed') this.status(project, 'working');
     const under = (this.handing.get(project) ?? []).map(entry => entry.letter);
-    for (const letter of project.forManager ?? []) {
-      if (letter === incoming) continue;
-      if (under.includes(letter)) under.splice(under.indexOf(letter), 1);
-      else this.handOver(project, letter).catch(error => this.fail(project, 'manager', null, String(error)));
+    const waiting = (project.forManager ?? []).filter(letter => letter !== incoming && !under.includes(letter));
+    for (const message of missingReceipts(this.store, project.id, waiting)) {
+      this.record(project, { type: 'message', from: 'operator', ...message });
     }
+    for (const letter of waiting) this.handOver(project, letter).catch(error => this.fail(project, 'manager', null, String(error)));
   }
 
   /** A change to the project's record from outside its turns, such as its name, kept with the rest. */
