@@ -1212,6 +1212,15 @@ test('a message whose tasks wait on each other is answered once the last of them
   assert.equal(qa(store, await flow.settled(id)).status, 'done');
 });
 
+test('a new Manager question on a stopped project can still retry a busy session', async t => {
+  const { flow, id, requests } = await setup(t, [report]);
+  flow.stop(id);
+  const done = await say(flow, id, 'Only answer me.');
+  assert.equal(done.status, 'stopped');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.canRetry?.(), true);
+});
+
 test('a charged first turn keeps its session even if it sent no visible step', async t => {
   const { store, id } = await setup(t, []);
   const flow = new Flow(store, async () => ({

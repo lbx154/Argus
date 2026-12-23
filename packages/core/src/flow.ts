@@ -864,9 +864,10 @@ export class Flow {
     try {
       const protectDirs = openTasks(project)
         .flatMap(other => other !== task && typeof other.place === 'object' ? [other.place.dir] : []);
+      const stoppedQuestion = role === 'manager' && project.status === 'stopped' && !!answers;
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
-        canRetry: () => !usageHeld(project) && project.status !== 'stopped' && (!task || task.status === 'open'),
+        canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open'),
         prompt: turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false)) : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : told ? reinstructed(standing, prompt(true)) : prompt(resume !== undefined),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
         readDirs: [project.chief ? join(this.store.home, 'projects') : dir, SKILLS, packsHome(this.store.home), ...TURN[role].access === 'write' ? [] : ready], writeDirs: [skillsHome(this.store.home), wikiHome(this.store.home), toolsHome(this.store.home), ...own ? [project.workdir] : [], ...TURN[role].access === 'write' ? ready : []],
