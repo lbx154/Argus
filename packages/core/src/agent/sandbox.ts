@@ -23,20 +23,32 @@ export function checkSandbox(): Promise<string[]> {
       ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
       ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...runtimeTools(process.env.PATH),
       '--', '/bin/sh', '-ec', `
-        node --version
         for tool do command -v "$tool" >/dev/null || echo "$tool"; done
+        found=
         for solver in minisat cryptominisat5 cadical kissat z3; do
-          if command -v "$solver" >/dev/null; then exit 0; fi
+          if command -v "$solver" >/dev/null; then found=yes; break; fi
         done
-        echo 'SAT solver'
+        test -n "$found" || echo 'SAT solver'
+        exec node --version
       `, 'argus', 'git', 'python3', 'rg', 'g++', 'lean', 'gp',
     ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
       clearTimeout(timer);
-      const [version, ...missing] = stdout.trim().split(/\r?\n/);
-      if (!error && version === process.version) return resolve(missing);
+      const missing = stdout.trim().split(/\r?\n/);
+      if (!error && missing.pop() === process.version) return resolve(missing);
       const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
       reject(new Error(`Bubblewrap probe failed (${why}). Linux roles require a working bwrap.`));
     });
+    // Namespace teardown can keep pipes open long after bwrap exits. Once it exited
+    // successfully AND we have the final line, execFile already has the entire report.
+    let report = '\n';
+    const finish = (): void => {
+      if (child.exitCode === 0 && report.endsWith(`\n${process.version}\n`)) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }
+    };
+    child.stdout?.on('data', chunk => { report += chunk; finish(); });
+    child.once('exit', finish);
     // Do not wait on the pipes of a process stuck in a kernel wait.
     const timer = setTimeout(() => {
       reject(new Error('Bubblewrap probe timed out after 10 seconds. Linux roles require a working bwrap.'));
