@@ -512,11 +512,12 @@ export async function serve(options: ServeOptions): Promise<Served> {
     url: `http://${hostPort(host, (server.address() as AddressInfo).port)}`,
     close: async () => {
       daily.close();
+      const closed = new Promise<void>(resolveClose => server.close(() => resolveClose()));
       await runs.stopAll();
       lettersAt(null);
       await sites.close();
       server.closeAllConnections();
-      await new Promise(resolveClose => server.close(resolveClose));
+      await closed;
     },
   };
 }

@@ -20,6 +20,7 @@ interface Active { flow: Flow; controller: AbortController; since: number; calls
  * knows of it with none: its record edited, a message request begun or ended, its run over. */
 export class Runs {
   private readonly active = new Map<string, Active>();
+  private closing = false;
   /** Message requests whose Manager turn has not ended, by project. */
   private readonly requests = new Map<string, Set<string>>();
 
@@ -68,6 +69,7 @@ export class Runs {
 
   /** Interrupt every project's calls, wait until the work has wound down and written its record, and end every session. */
   async stopAll(): Promise<void> {
+    this.closing = true;
     const active = [...this.active.values()];
     for (const { controller } of active) controller.abort();
     await Promise.all(active.map(({ settled }) => settled));
@@ -131,6 +133,8 @@ export class Runs {
       await active.settled;
       active = this.active.get(id);
     }
+    // A request can have arrived before shutdown and still be waiting for a stopped run.
+    if (this.closing) throw new Error('Argus is shutting down. Send the request again after restart.');
     if (active) return act(active.flow);
     const controller = new AbortController();
     const calls: Live['calls'] = [];

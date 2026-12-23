@@ -54,6 +54,41 @@ test('snapshot joins a live raw request to its map card, including a clarificati
   assert.deepEqual(snapshot(store, second, resting).daemon.calls, []);
 });
 
+test('shutdown refuses new work and requests waiting for an aborted flow to settle', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-shutdown-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const make = () => store.create({ request: '', workdir: '', backend: 'codex', model: null }).id;
+  const first = make(), other = make();
+  let ready!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const runs = new Runs(store, async () => {
+    calls++;
+    ready();
+    await held;
+    return { callId: 'one', threadId: null, completed: false, error: 'stopped', model: null, usage: null, ms: 1, handoff: null };
+  }, () => {});
+  const send = (id: string, text: string) => runs.message(id, text, text, () => {});
+  const active = send(first, 'in progress');
+  await started;
+  runs.stop(first);
+  const waiting = send(first, 'arrived before shutdown');
+  const closing = runs.stopAll();
+  const late = send(other, 'arrived during shutdown');
+  release();
+  await Promise.all([active, closing]);
+  const replies = await Promise.all([waiting, late]);
+  assert.equal(calls, 1);
+  for (const reply of replies) {
+    assert.equal(reply.type, 'error');
+    assert.match(String(reply.error), /shutting down/);
+  }
+  assert.deepEqual(store.load(first).forManager, [{ text: 'in progress', request_id: 'in progress' }]);
+  assert.equal(store.load(other).forManager, undefined);
+});
+
 test('Runs records the new call time while the project run and another task continue', async t => {
   const home = mkdtempSync(join(tmpdir(), 'argus-map-call-clock-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
