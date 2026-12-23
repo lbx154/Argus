@@ -1722,6 +1722,23 @@ test("a backend that cannot take a letter mid-turn gets the Planner's after a wh
   assert.ok(ends.every(event => event.type !== 'call.end' || event.error === null));
 });
 
+test('a delayed publication cannot overwrite a later project edit or an accounting hold', async t => {
+  const { home, flow, id, store } = await setup(t, []);
+  checkout(home);
+  const remote = join(home, 'projects', 'local.git');
+  assert.equal(spawnSync('git', ['init', '-q', '--bare', remote]).status, 0);
+  flow.edit(id, project => { project.publish = remote; });
+  flow.publish(id);
+  const later = { ...store.load(id), name: 'Later name', sessions: { manager: 'new' }, status: 'failed' as const, error: 'ENOSPC',
+    failures: [{ role: 'manager' as const, task: null, error: 'ENOSPC', usageWriteFailed: true as const }] };
+  store.save(later);
+  for (let attempt = 0; !readEvents(store, id).some(event => event.type === 'published'); attempt++) {
+    assert.ok(attempt < 200, 'the local publication did not finish');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.deepEqual(store.load(id), later);
+});
+
 test("a project with a publish remote is pushed there when a task closes, Argus's page on a branch of its own", async t => {
   // virtiofs: no one could see the run without watching the machine; the team was told to push and never could.
   const { home, flow, id, events, store } = await setup(t, [

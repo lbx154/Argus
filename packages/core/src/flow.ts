@@ -230,7 +230,7 @@ export class Flow {
     if (!project.publish || after === undefined || this.publishing.has(project.id)) return;
     const timer = setTimeout(() => {
       this.publishing.delete(project.id);
-      void this.publishNow(project);
+      void this.publishNow(project).catch(error => process.stderr.write(`${project.id}: publication failed: ${String(error)}\n`));
     }, after);
     timer.unref?.();
     this.publishing.set(project.id, timer);
@@ -240,6 +240,8 @@ export class Flow {
   private async publishNow(project: Project): Promise<void> {
     const remote = project.publish;
     if (!remote) return;
+    const current = this.store.load(project.id);
+    if (current.publish !== remote || current.workdir !== project.workdir) return;
     if (this.pushing.has(project.id)) return this.publishSoon(project);
     this.pushing.add(project.id);
     try {
@@ -1080,10 +1082,15 @@ export class Flow {
     return task;
   }
 
-  /** State first, then the event that records the change; a step changes none. */
+  /** A step or a delayed publication is a receipt only. Its originating flow may
+   * no longer own the project by the time the publication finishes. */
   private record(project: Project, event: FlowEvent): void {
-    if (event.type !== 'step') this.store.save(project);
+    if (event.type !== 'step' && event.type !== 'published') this.store.save(project);
     this.store.append(project.id, event);
+    if (event.type === 'published') {
+      this.options.onEvent?.(event);
+      return;
+    }
     // A projection that cannot be written holds nothing up.
     if (event.type !== 'step') try { this.progress.note(project, event); } catch { /* rebuilt at the next event */ }
     if (event.type === 'task.closed' || event.type === 'status') this.publishSoon(project);
