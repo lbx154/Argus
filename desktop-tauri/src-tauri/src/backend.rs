@@ -409,11 +409,19 @@ mod tests {
         }
     }
 
-    /// The Argus the build copied beside the test binary, as Tauri places
-    /// resources beside a development executable: the package's layout.
+    /// Match tauri-build's resource root, three parents above the build script's
+    /// OUT_DIR. Cargo can place the test executable in a separate hashed tree.
     fn shipped_argus() -> PathBuf {
-        let target = env::current_exe().unwrap().parent().and_then(Path::parent).unwrap().to_path_buf();
+        let target = Path::new(env!("OUT_DIR")).ancestors().nth(3).expect("Tauri resource root");
         target.join("argus-core").join("dist").join("argus.mjs")
+    }
+
+    #[test]
+    fn the_staged_script_matches_the_built_core() {
+        let script = shipped_argus();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core/dist/argus.mjs");
+        assert!(script.is_file(), "missing staged Argus at {}", script.display());
+        assert!(fs::read(script).unwrap() == fs::read(source).unwrap(), "the staged core differs from the build");
     }
 
     #[tokio::test]
