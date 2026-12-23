@@ -47,12 +47,12 @@ const uuid7 = () => {
 };
 
 /** Starts what a scenario leaves running: jobs, as `nohup … &` and `setsid` start them, each noting
- * in job-<how>.txt when it starts and, `ms` later, when it ends, and holding a connection to `port`
+ * in job-<port>-<how>.txt when it starts and, `ms` later, when it ends, and holding a connection to `port`
  * if there is one; or for `hang`, one that runs as long as its connection to that port is open. */
 function leave(scenario) {
   for (const how of scenario.jobs ? ['nohup', 'setsid'] : []) {
     const { ms, port } = scenario.jobs;
-    const file = JSON.stringify(join(process.cwd(), `job-${how}.txt`));
+    const file = JSON.stringify(join(process.cwd(), `job-${port}-${how}.txt`));
     spawn(process.execPath, ['-e', `const { appendFileSync } = require('node:fs'); appendFileSync(${file}, 'started\\n');
       ${port ? `require('node:net').connect(${port}, '127.0.0.1');` : ''}
       setTimeout(() => { appendFileSync(${file}, 'ended\\n'); process.exit(); }, ${ms});`], { stdio: 'ignore', detached: how === 'setsid' }).unref();

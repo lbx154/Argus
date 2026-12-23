@@ -451,12 +451,7 @@ test('copilot: a first turn cut off keeps its session and what it spent', { time
 });
 
 // What a job started with `nohup … &` and one started with `setsid` noted in their files.
-const jobs = (): string[] => ['nohup', 'setsid'].map(how => {
-  const file = join(work, `job-${how}.txt`);
-  const noted = readFileSync(file, 'utf8');
-  rmSync(file);
-  return noted;
-});
+const jobs = (port: number): string[] => ['nohup', 'setsid'].map(how => readFileSync(join(work, `job-${port}-${how}.txt`), 'utf8'));
 const unseen = process.platform === 'win32' && 'Windows shows a turn nothing its CLI started once the CLI has exited';
 
 for (const backend of ['codex', 'claude'] as const) {
@@ -467,7 +462,8 @@ for (const backend of ['codex', 'claude'] as const) {
     server.on('connection', (job: Socket) => held.push(job.unref().on('error', () => {}).resume()));
     const session = `p-test/t1.${backend}`;
     t.after(() => callAgent.close!('p-test/'));
-    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port: (server.address() as AddressInfo).port } }, { session });
+    const port = (server.address() as AddressInfo).port;
+    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port } }, { session });
     for (let waited = 0; held.length < 2; waited += 50) {
       assert.ok(waited < 10_000, 'the jobs did not start');
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -487,17 +483,21 @@ for (const backend of ['codex', 'claude'] as const) {
       assert.ok(waited < 10_000, 'a job outlived its session');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.deepEqual(jobs(), ['started\n', 'started\n']);
+    assert.deepEqual(jobs(port), ['started\n', 'started\n']);
   });
 
   test(`${backend}: rotating to a fresh session keeps background jobs alive until the task closes`, { skip: unseen, timeout: 30_000 }, async t => {
+    // Reproduce a prior case that timed out before collecting its markers.
+    const previous = join(work, 'job-nohup.txt');
+    writeFileSync(previous, 'previous job\n');
     const server = createServer().listen(0, '127.0.0.1').unref();
     await once(server, 'listening');
     const held: Socket[] = [];
     server.on('connection', (job: Socket) => held.push(job.unref().on('error', () => {}).resume()));
     const session = `p-fresh/t1.${backend}`;
     t.after(() => callAgent.close!('p-fresh/'));
-    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port: (server.address() as AddressInfo).port } }, { session });
+    const port = (server.address() as AddressInfo).port;
+    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port } }, { session });
     for (let waited = 0; held.length < 2; waited += 50) {
       assert.ok(waited < 10_000, 'the jobs did not start');
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -511,7 +511,8 @@ for (const backend of ['codex', 'claude'] as const) {
       assert.ok(waited < 10_000, 'a job outlived task close');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.deepEqual(jobs(), ['started\n', 'started\n']);
+    assert.deepEqual(jobs(port), ['started\n', 'started\n']);
+    assert.equal(readFileSync(previous, 'utf8'), 'previous job\n');
   });
 }
 
@@ -641,7 +642,7 @@ test('stopping a turn ends what it started, however it was detached', { skip: un
     assert.ok(waited < 10_000, 'a job outlived the stop');
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  assert.deepEqual(jobs(), ['started\n', 'started\n']);
+  assert.deepEqual(jobs(port), ['started\n', 'started\n']);
 });
 
 test('losing the fixture directory fails before any backend can start', async () => {
