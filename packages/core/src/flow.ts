@@ -476,9 +476,19 @@ export class Flow {
     // after a session reset.
     const name = !first || !handoff || project.name || handoff.to === 'operator' ? '' : title(read(handoff));
     if (name) project.name = name;
+    // The first snapshot containing the work must already have retired every input
+    // this turn read. Otherwise a restart dispatches the same request a second time.
+    if (handoff) {
+      const turn = this.managerTurns.get(project.id);
+      project.forManager = (project.forManager ?? []).filter(other => other !== letter &&
+        (typeof other === 'string' || !turn || this.readBy.get(other) !== turn));
+    }
     // A letter to the operator is the Manager's reply; one to the team adds to the work; one to itself goes nowhere.
     if (handoff && handoff.to !== 'operator' && handoff.to !== 'manager') {
       const brief = read(handoff) + (typeof letter === 'string' || letter.input_id ? '' : `\n\n## Operator message\n${input}`);
+      // A task created on a resting project must be resumable from that same snapshot.
+      const wake = project.status === 'idle' || project.status === 'asking';
+      if (wake) Object.assign(project, { status: 'working', error: null });
       if (handoff.to === 'engineer') {
         const id = handoff.tasks?.[0]?.task;
         if (id) {
@@ -491,9 +501,9 @@ export class Flow {
         project.inbox.push(handedTo('manager', null, brief));
         this.sendOn(project, null);
       }
-      // New work wakes a resting team; a stopped one takes it up, with what the stop interrupted, on Resume.
-      if (project.status !== 'failed' && project.status !== 'stopped') this.status(project, 'working');
+      if (wake && project.status === 'working') this.record(project, { type: 'status', status: 'working' });
     }
+    if (handoff) this.store.save(project);
     this.run(project);
     return handoff;
   }

@@ -393,6 +393,35 @@ test('an interruption after recording an operator message leaves it queued exact
   assert.equal(events().filter(e => e.type === 'message').length, 1);
 });
 
+for (const batch of [false, true]) test(`the first saved task consumes its Manager input before a crash (${batch ? 'batch' : 'operator'})`, async t => {
+  const controller = new AbortController();
+  const { flow, id, store, home } = await setup(t, [toEngineer], controller);
+  let snapshot!: Project;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.added') { snapshot = store.load(id); controller.abort(); }
+  });
+  if (batch) {
+    store.save({ ...store.load(id), status: 'working', forManager: [{ text: 'Report A', input_id: 'a' }, { text: 'Report B', input_id: 'b' }] });
+    flow.resume(id);
+  } else await flow.say(id, 'Build the table.', { request_id: 'original' });
+  await flow.settled(id);
+  assert.equal(snapshot.tasks.length, 1);
+  assert.deepEqual(snapshot.forManager, []);
+  assert.equal(snapshot.status, 'working');
+  // Simulate losing everything after the first persisted task, including the later save.
+  const restored = new Store(home);
+  restored.save(snapshot);
+  const next = agent([{ role: 'engineer', to: 'manager', letter: 'Done.' }, report]);
+  const restarted = new Flow(restored, next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks.length, 1);
+  assert.deepEqual(next.requests.map(request => request.role), ['engineer', 'manager']);
+});
+
 test('an interruption after recording an answer preserves the answer and wakes its task on restart', async t => {
   const { flow, id, store, home } = await setup(t, [toEngineer, { role: 'engineer', to: 'operator', letter: 'Which column?' }]);
   const asked = await say(flow, id, 'Compute a total');
