@@ -33,6 +33,22 @@ async function setup(t: TestContext) {
   return { home, store, requests, send, rows };
 }
 
+test('a background notification cannot restart a project held by a failed usage write', async t => {
+  const { store, requests, send } = await setup(t);
+  const chief = store.list().find(project => project.chief)!;
+  store.save({ ...chief, status: 'failed', onRest: 'Check progress.', error: 'ENOSPC',
+    failures: [{ role: 'manager', task: null, error: 'ENOSPC', usageWriteFailed: true }] });
+  const { sid } = await (await send('POST', '/api/daemons', {})).json() as { sid: string };
+  await (await send('POST', `/api/projects/${sid}/message/stream`, { text: '<task>', request_id: 'test' })).text();
+  for (let tries = 0; store.load(sid).status !== 'idle' || !requests.some(r => r.role === 'engineer'); tries++) {
+    assert.ok(tries < 200);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.load(chief.id).status, 'failed');
+  assert.ok(!requests.some(r => r.cwd === chief.workdir));
+});
+
 test('every few hours falls on whole hours counted from midnight UTC', () => {
   assert.equal(untilEvery(3, new Date('2026-11-02T07:30:00Z')), 90 * 60_000);
   assert.equal(untilEvery(24, new Date('2026-11-02T23:00:00Z')), 60 * 60_000);

@@ -59,6 +59,8 @@ export interface Failure {
   error: string;
   /** The model service wants paying before it serves another turn: resuming waits for that. */
   unpaid?: true;
+  /** Only the operator can resume after a failed accounting write. */
+  usageWriteFailed?: true;
 }
 
 export interface OperatorMessage { text: string; request_id?: string; attachments?: UploadedAttachment[] }
@@ -131,6 +133,9 @@ export interface Project {
   onRest?: string;
 }
 
+/** An accounting failure needs the operator's attention before any automatic wake or retry. */
+export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed);
+
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }
 
@@ -142,6 +147,7 @@ export type FlowEvent =
   | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number }
   | { type: 'call.end'; role: Role; task?: string; callId: string; threadId: string | null; completed: boolean;
       error: string | null; model: string | null; usage: Usage | null; ms: number;
+      usageWriteFailed?: true;
       /** Argus ended the turn to hand it the letters it was sent; it goes on at once, in its session. Not a failure. */
       cut?: 'letters' }
   /** A delivered result's files (`open`), each as it was then (`snapshots`). */

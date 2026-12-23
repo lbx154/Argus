@@ -161,11 +161,17 @@ async function once(request: AgentRequest): Promise<AgentResult> {
     };
     // What a call used, as its backend reported it; one it reported nothing for (a stopped turn) adds nothing.
     if (result.usage) {
-      mkdirSync(dirname(request.usageFile), { recursive: true });
-      appendRecords(request.usageFile, {
-        ts: Date.now() / 1000, callId, role: request.role, backend: request.backend, model: result.model,
-        ms: result.ms, tokens: tokens(result.usage), cost_usd: result.usage.cost_usd ?? null,
-      });
+      try {
+        mkdirSync(dirname(request.usageFile), { recursive: true });
+        appendRecords(request.usageFile, {
+          ts: Date.now() / 1000, callId, role: request.role, backend: request.backend, model: result.model,
+          ms: result.ms, tokens: tokens(result.usage), cost_usd: result.usage.cost_usd ?? null,
+        });
+      } catch (cause) {
+        // Preserve the receipt and session in call.end. The call itself has already been made.
+        return { ...result, handoff: null, usageWriteFailed: true,
+          error: `Could not record usage for call ${callId}. Check storage and the receipt before resuming. ${String(cause)}` };
+      }
     }
     return result;
   } finally {
@@ -180,7 +186,7 @@ const HELD = /Session ownership handshake is already held/;
 export const callAgent: CallAgent = Object.assign(async (request: AgentRequest): Promise<AgentResult> => {
   for (let tries = 1; ; tries++) {
     const result = await once(request);
-    if (result.completed || tries >= 10 || request.signal?.aborted || !HELD.test(result.error ?? '')) return result;
+    if (result.completed || result.usageWriteFailed || tries >= 10 || request.signal?.aborted || !HELD.test(result.error ?? '')) return result;
     await new Promise(resolve => setTimeout(resolve, 3000));
   }
 }, {

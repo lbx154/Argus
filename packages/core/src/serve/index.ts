@@ -15,7 +15,7 @@ import {
 import corePackage from '../../package.json' with { type: 'json' };
 import { rewritePrompt } from '../prompts.js';
 import { credentials, saveCredentials } from '../credentials.js';
-import { PROJECT_ID, asker, effortOf, inherited, modelOf, type Project, type Store } from '../store.js';
+import { PROJECT_ID, asker, effortOf, inherited, modelOf, usageHeld, type Project, type Store } from '../store.js';
 import type { Backend, CallAgent } from '../types.js';
 import { attached, attachedFile, attachments } from './attachments.js';
 import { atDelivery, artifactInfo, artifacts, modelAssets, rawHeaders, sendFile, sendStatic, under } from './files.js';
@@ -127,6 +127,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
     });
   };
   const wake = (id: string, text: string): void => {
+    if (usageHeld(store.load(id))) return;
     void runs.message(id, text, randomUUID(), () => {}).then(frame => {
       if (frame.type === 'error') process.stderr.write(`${id}: the operator's timed message was not answered: ${String(frame.error)}\n`);
     });

@@ -359,6 +359,22 @@ test('a review returns the work once; the Engineer and the Reviewer each go on i
   assert.match(reviewer?.instructions ?? '', /one Reviewer from its first look to its last review/);
 });
 
+test('an accounting hold that arrives during setup prevents the queued role from starting', async t => {
+  const { store, id, requests, callAgent, events } = await setup(t, [report]);
+  const flow = new Flow(store, callAgent, { onEvent: event => {
+    if (event.type === 'call.start') queueMicrotask(() => flow.edit(id, project => {
+      project.status = 'failed';
+      project.error = 'ENOSPC';
+      project.failures = [{ role: 'engineer', task: 't1', error: 'ENOSPC', usageWriteFailed: true }];
+    }));
+  } });
+  const project = await say(flow, id, 'Check progress');
+  assert.equal(requests.length, 0);
+  assert.equal(project.status, 'failed');
+  assert.equal(project.forManager?.length, 1);
+  assert.equal(events().filter(e => e.type === 'call.end' && !e.completed).length, 1);
+});
+
 test('an interruption after recording an operator message leaves it queued exactly once on restart', async t => {
   const { flow, id, store, home, events } = await setup(t, []);
   const append = store.append.bind(store);

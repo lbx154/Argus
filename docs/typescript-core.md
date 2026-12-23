@@ -38,6 +38,12 @@ A project is a directory `$ARGUS_HOME/projects/<id>/` with:
 | `delivered/<version>` | a text file of a delivered result, up to 512 KB, as it was then; a file's last ten copies are kept | written on delivery |
 | `editions.jsonl` | the operator's editions of a text result or of an answer, the first with what it was made from | appended |
 
+An incomplete JSON line is preserved when the next receipt is written. Malformed complete
+usage lines mark the total as partial. If a role cannot write a new usage receipt, the project
+holds automatic work, including timed messages. The session and reported usage remain in
+`call.end` when the state and event journal are writable. Inspect storage and the call record
+before resuming. No file-based recovery can guarantee persistence when every write fails.
+
 `project.json` is the only place a fact lives; events record changes and are never folded
 back into state. The work itself stays in the workdir.
 

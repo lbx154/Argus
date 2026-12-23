@@ -101,6 +101,8 @@ export interface AgentResult {
   error: string | null;
   /** The model service wants paying (HTTP 402) before it serves another turn. */
   unpaid?: true;
+  /** The backend ran, but its usage receipt could not be appended. Retrying could pay twice. */
+  usageWriteFailed?: true;
   /** The form the turn ended with, once accepted. */
   handoff: HandOff | null;
   model: string | null;

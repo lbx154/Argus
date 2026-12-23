@@ -14,7 +14,7 @@ import { join, delimiter } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { UploadedAttachment } from '@argus/contracts';
 import type { Access, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
-import { effortOf, modelOf, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
+import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { keep, titleOf, under } from './serve/files.js';
 import { nameLegacyInputs } from './inputs.js';
@@ -387,7 +387,7 @@ export class Flow {
 
   /** The work rests on a failed turn the Manager may still send on. */
   private heldUp(project: Project): boolean {
-    return project.status === 'failed' && !this.options.signal?.aborted;
+    return project.status === 'failed' && !this.options.signal?.aborted && !usageHeld(project);
   }
 
   private async carry(project: Project, task: Task): Promise<void> {
@@ -771,7 +771,7 @@ export class Flow {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const { signal } = this.options;
-    if (signal?.aborted) return null;
+    if (signal?.aborted || usageHeld(project)) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
     // A session past the project's limit of context goes on in a fresh one, which searches the old one's record.
@@ -795,6 +795,11 @@ export class Flow {
     this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
     const packs = await prepare(this.store.home);
+    if (usageHeld(project) || signal?.aborted) {
+      this.record(project, { type: 'call.end', role, ...where, callId: '', threadId: null, completed: false,
+        error: project.error ?? 'Stopped during setup.', model: null, usage: null, ms: 0 });
+      return null;
+    }
     const ready = packs.filter(pack => pack.state === 'ready').map(pack => pack.home);
     const standing = instructions(role, project, this.store);
     // Only what the session has not been told: a resumed one learns of changed instructions in its prompt.
@@ -836,7 +841,7 @@ export class Flow {
       return null;
     }
     this.running.delete(session);
-    const { callId, threadId, completed, error, model, usage, ms, handoff, unpaid, context } = result;
+    const { callId, threadId, completed, error, model, usage, ms, handoff, unpaid, context, usageWriteFailed } = result;
     const waiting = this.clearDelivery(session);
     if (context !== undefined) (project.contexts ??= {})[key] = context;
     // What the turn changed of the team's library is kept, under its name, in the library's history.
@@ -849,7 +854,7 @@ export class Flow {
     // a step, which holds no work and may hold the settings it failed on, the role starts afresh; and
     // a session reset while the turn went on stays reset.
     if (project.sessions[key] === resume) {
-      if (threadId && (resume || completed || stepped || signal?.aborted)) project.sessions[key] = threadId;
+      if (threadId && (resume || completed || stepped || usageWriteFailed || signal?.aborted)) project.sessions[key] = threadId;
       else delete project.sessions[key];
     }
     // The project's model, left to the backend, is what a call without a model of its own reported.
@@ -858,9 +863,15 @@ export class Flow {
       project.model = model;
     }
     // A turn Argus ended to give it its letters is no failure: its CLI's exit (a SIGTERM) is not recorded as one.
-    const forLetters = !completed && !signal?.aborted && waiting;
+    const forLetters = !completed && !signal?.aborted && !usageWriteFailed && waiting;
+    if (usageWriteFailed) {
+      // Storage trouble is a project-wide hold. Sending a Manager or retrying the task would incur another call.
+      (project.failures ??= []).push({ role, task: task?.id ?? null, error: error!, usageWriteFailed });
+      this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', error);
+    }
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
-      ...forLetters ? { cut: 'letters' as const } : {} });
+      ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {} });
+    if (usageWriteFailed) return null;
     if (task && task.status !== 'open') return null;
     if (handoff) {
       const { to, letters, tasks } = handoff;
@@ -923,6 +934,7 @@ export class Flow {
    * virtiofs t43 the Manager knew the fix (deliver the report in parts) and the work waited 7.4 hours for the
    * operator. At most SEND_ON times per task, so a turn that keeps failing comes back to the operator. */
   private sendOn(project: Project, id: string | null): void {
+    if (usageHeld(project)) return;
     const key = id ?? 'planner';
     const held = (project.failures ?? []).filter(failure => id ? failure.task === id : failure.role === 'planner' && !failure.task);
     if (!held.length || (project.sentOn?.[key] ?? 0) >= SEND_ON) return;

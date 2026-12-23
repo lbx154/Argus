@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
@@ -15,7 +16,8 @@ import { pi } from '../src/agent/pi.js';
 import { agentEnv, checkSandbox, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
 import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { writing } from '../src/agent/steps.js';
-import { BACKENDS, callAgent, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
+import { BACKENDS, callAgent, Flow, Store, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
+import { readEvents, snapshot } from '../src/serve/views.js';
 
 // The fake CLIs stand in for every backend on PATH, installed as npm installs a node CLI: a
 // link on POSIX, on Windows the .cmd shim npm writes beside it. HOME and ARGUS_HOME are the test's own.
@@ -354,6 +356,47 @@ test('copilot and pi: a role that only reads may run a check under bubblewrap, a
     }
     assert.equal(tools(backend, 'write', true), undefined);
   }
+});
+
+test('a full usage journal holds the paid turn without another backend call and keeps its receipt', async t => {
+  const store = new Store(join(root, 'argus'));
+  const { id } = store.create({ workdir: work, request: '', backend: 'copilot', model: null });
+  const file = join(store.dir(id), 'usage.jsonl');
+  const append = fs.appendFileSync;
+  const fail = t.mock.method(fs, 'appendFileSync', ((path, ...args) => {
+    if (path === file) throw Object.assign(new Error('ENOSPC writing usage'), { code: 'ENOSPC' });
+    return append(path, ...args);
+  }) as typeof append);
+  syncBuiltinESMExports();
+  t.after(() => { fail.mock.restore(); syncBuiltinESMExports(); });
+  const roles: string[] = [];
+  const flow = new Flow(store, async request => {
+    roles.push(request.role);
+    if (request.role === 'manager') return { callId: 'dispatch', threadId: 'm', completed: true, error: null, ms: 1, usage: null, model: null,
+      handoff: { form: 'manager', to: roles.length === 1 ? 'engineer' : 'manager', letters: ['Compute.'] } };
+    return call('copilot', { output: { ...handoff, to: 'manager' } }, { callsDir: request.callsDir, usageFile: file });
+  }, { retryFailedAfterMs: 1 });
+  await flow.say(id, 'Compute.');
+  await flow.settled(id);
+  assert.deepEqual(roles, ['manager', 'engineer']);
+  const saved = store.load(id);
+  assert.equal(saved.status, 'failed');
+  assert.match(saved.error ?? '', /ENOSPC/);
+  assert.ok(saved.sessions['t1.engineer']);
+  const receipt = readEvents(store, id).find(e => e.type === 'call.end' && e.role === 'engineer');
+  assert.ok(receipt?.type === 'call.end' && receipt.completed && receipt.usageWriteFailed && receipt.usage?.cost_usd === 0.05);
+  assert.equal(snapshot(store, saved, { since: null, calls: [], requests: [] }).spend_status, 'partial');
+  fail.mock.restore();
+  syncBuiltinESMExports();
+  const resumed: AgentRequest[] = [];
+  const after = new Flow(store, async request => {
+    resumed.push(request);
+    return { callId: `resumed-${request.role}`, threadId: request.resume!, completed: true, error: null, ms: 1, usage: null, model: null,
+      handoff: { form: request.form, to: request.role === 'engineer' ? 'manager' : 'operator', letters: ['Recovered.'] } };
+  });
+  after.resume(id);
+  assert.equal((await after.settled(id)).status, 'idle');
+  assert.equal(resumed[0]?.resume, saved.sessions['t1.engineer']);
 });
 
 test('a torn usage line cannot swallow the next priced call', async () => {
