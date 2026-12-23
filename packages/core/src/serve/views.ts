@@ -474,7 +474,7 @@ export function readRecord(store: Store, id: string): Reading {
   reading.end = end;
   const spent = jsonLines(join(store.dir(id), 'usage.jsonl'), reading.usage.end);
   reading.usage.rows.push(...spent.rows);
-  const damaged = spent.damaged || rows.some(row => row.type === 'call.end' && row.usageWriteFailed);
+  const damaged = spent.damaged || rows.some(row => row.type === 'usage.failed' || row.type === 'call.end' && row.usageWriteFailed);
   if (damaged) reading.usage.damaged = true;
   if (spent.rows.length || damaged) reading.usage.summary = usage(reading.usage);
   reading.usage.end = spent.end;

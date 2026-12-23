@@ -1021,6 +1021,44 @@ test('two messages sent to a stopped project show only the actual call as runnin
   }
 });
 
+for (const purpose of ['rewrite', 'probe']) test(`an unrecorded ${purpose} charge holds the project outside its Manager conversation`, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-draft-usage-'));
+  const store = new Store(home);
+  const project = store.create({ request: '', workdir: '', backend: 'copilot', model: null });
+  project.sessions.manager = 'real-conversation';
+  store.save(project);
+  let calls = 0;
+  const served = await serve({ store, backend: 'copilot', model: null, port: 0, web: home, callAgent: async () => {
+    calls++;
+    return { callId: 'rewrite-1', threadId: 'draft-only', completed: true, error: 'ENOSPC recording draft usage', usageWriteFailed: true,
+      handoff: null, model: 'test', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 0, cost_usd: 0.1 }, ms: 1 };
+  } });
+  t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const base = `${served.url}/api/projects/${project.id}`;
+  const rewrite = async () => (await fetch(base + '/prompt/rewrite', { method: 'POST', body: JSON.stringify({ text: 'Draft' }) })).json();
+  const probe = async () => (await fetch(base + '/model-choices/probe', { method: 'POST', body: JSON.stringify({ model: 'test' }) })).json();
+  if (purpose === 'rewrite') {
+    const response = await rewrite();
+    assert.equal(response.error_code, 'rewrite_failed');
+    assert.equal(response.rewritten, 'Draft');
+  } else assert.equal((await probe()).ok, false);
+  const saved = store.load(project.id);
+  assert.equal(saved.status, 'failed');
+  assert.ok(saved.failures?.some(failure => failure.usageWriteFailed));
+  assert.deepEqual(saved.sessions, { manager: 'real-conversation' });
+  const receipt = readEvents(store, project.id).find(e => e.type === 'usage.failed');
+  assert.ok(receipt?.type === 'usage.failed' && receipt.purpose === purpose && receipt.callId === 'rewrite-1'
+    && receipt.threadId === 'draft-only' && receipt.usage?.cost_usd === 0.1);
+  const snap = await (await fetch(base + '/snapshot')).json() as Snapshot;
+  assert.equal(snap.spend_status, 'partial');
+  const conversation = await (await fetch(base + '/conversation')).json() as ConversationPage;
+  assert.deepEqual(conversation.rows, []);
+  assert.equal((await rewrite()).error_code, 'rewrite_failed');
+  assert.equal((await probe()).ok, false);
+  assert.equal(calls, 1);
+});
+
 test('the Manager rewrites a draft in a turn of its own, and a failed rewrite leaves the draft as it was', async t => {
   const { store, post, requests } = await setup(t, [
     { role: 'manager', to: 'operator', letter: '把 data.csv 每列求和，结果写进 report.md。' },

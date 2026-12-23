@@ -6,8 +6,8 @@
 import type { UploadedAttachment } from '@argus/contracts';
 import { Flow } from '../flow.js';
 import { closeLetterbox } from '../letters.js';
-import type { FlowEvent, Project, Question, Store } from '../store.js';
-import type { CallAgent } from '../types.js';
+import { usageHeld, type FlowEvent, type Project, type Question, type Store } from '../store.js';
+import type { AgentRequest, AgentResult, CallAgent } from '../types.js';
 import { readRecord, conversationRows, type Live } from './views.js';
 
 /** One frame of a message's stream: `phase` while the Manager works, then `delta`, the reply's row in the record, and `done`; or `error`. */
@@ -42,6 +42,26 @@ export class Runs {
 
   /** Pushes the project to its publish remote now. */
   publish(id: string): void { this.start(id, flow => flow.publish(id)).catch(error => log(id, error)); }
+
+  /** Drafts and model probes run separately from the conversation but charge the same project. */
+  async standalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
+    const project = this.store.load(id);
+    if (usageHeld(project)) throw new Error(project.error ?? 'Check the failed usage write before resuming.');
+    const result = await this.callAgent(request);
+    if (result.usageWriteFailed) {
+      const { callId, threadId, model, usage, ms } = result;
+      const error = result.error ?? 'Could not record usage. Check storage before resuming.';
+      this.cancelReview(id);
+      this.edit(id, current => {
+        (current.failures ??= []).push({ role: 'manager', task: null, error, usageWriteFailed: true });
+        current.error = error;
+        if (current.status !== 'stopped') current.status = 'failed';
+      });
+      this.store.append(id, { type: 'usage.failed', purpose, callId, threadId, error, model, usage, ms });
+      throw new Error(error);
+    }
+    return result;
+  }
 
   /** Change the project's record where it is held: by its flow while anything is under way, or on disk. */
   edit(id: string, change: (project: Project) => void): void {

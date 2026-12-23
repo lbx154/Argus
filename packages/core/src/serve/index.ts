@@ -374,7 +374,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       // The rewrite is a Manager's turn: with the Manager's model and effort.
       const [model, effort] = [modelOf(work, 'manager'), effortOf(work, 'manager')];
       const dir = store.dir(sid);
-      const { handoff, error } = await options.callAgent({
+      const { handoff, error } = await runs.standalone(sid, 'rewrite', {
         backend, role: 'manager', form: 'manager', access: 'read', cwd: workdir, prompt: rewritePrompt(original),
         ...(model ? { model } : {}), ...(effort ? { effort } : {}), callsDir: join(dir, 'calls'), usageFile: join(dir, 'usage.jsonl'),
       }).catch((thrown: unknown) => ({ handoff: null, error: thrown instanceof Error ? thrown.message : String(thrown) }));

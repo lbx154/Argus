@@ -145,6 +145,8 @@ export type FlowEvent =
   /** Manager turns name their input. Planner turns count the inbox prefix they actually read;
    * form corrections retain that count, even when more letters arrive meanwhile. */
   | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number }
+  /** A standalone request's receipt must never end a live Manager call. */
+  | { type: 'usage.failed'; purpose: 'rewrite' | 'probe'; callId: string; threadId: string | null; error: string; model: string | null; usage: Usage | null; ms: number }
   | { type: 'call.end'; role: Role; task?: string; callId: string; threadId: string | null; completed: boolean;
       error: string | null; model: string | null; usage: Usage | null; ms: number;
       usageWriteFailed?: true;
