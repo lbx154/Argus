@@ -655,6 +655,8 @@ export class Flow {
       }
       return handoff;
     } finally {
+      // A failed batch's answer cannot stand in for a new delivery of the same saved letter.
+      if (typeof letter !== 'string') this.readBy.delete(letter);
       const now = this.handing.get(project);
       const index = now ? now.indexOf(entry) : -1;
       if (index >= 0) now!.splice(index, 1);

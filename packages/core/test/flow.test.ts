@@ -1915,6 +1915,24 @@ test("the team's letters that wait for the Manager are read in one turn and answ
   assert.deepEqual(project.forManager ?? [], []);
 });
 
+test('retrying a failed Manager batch in the same process delivers every waiting letter once', async t => {
+  const { flow, store, id, requests } = await setup(t, [
+    { role: 'manager', throws: 'offline' }, report,
+  ]);
+  const letters = [{ input_id: 'first', text: 'Report A' }, { input_id: 'second', text: 'Report B' }];
+  store.save({ ...store.load(id), status: 'working', forManager: letters });
+  flow.resume(id);
+  const failed = await flow.settled(id);
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.forManager, letters);
+  flow.resume(id);
+  const done = await flow.settled(id);
+  assert.equal(requests.length, 2);
+  for (const request of requests) assert.match(request.prompt, /Report A[\s\S]*Report B/);
+  assert.deepEqual(done.forManager, []);
+  assert.equal(done.status, 'idle');
+});
+
 const retrying = { retryFailedAfterMs: 0 };
 
 test('a turn that keeps ending without its form goes on once in a new session before it holds the work up', async t => {
