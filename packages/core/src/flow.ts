@@ -892,6 +892,9 @@ export class Flow {
     this.running.delete(session);
     const { callId, threadId, completed, error, model, usage, ms, handoff, unpaid, context, usageWriteFailed } = result;
     const waiting = this.clearDelivery(session);
+    // A confirmed interruption or reported work can precede the first visible step.
+    const forLetters = !completed && !signal?.aborted && !usageWriteFailed && !unpaid && waiting && await waiting;
+    const used = usage && Object.values(usage).some(value => typeof value === 'number' && value > 0);
     if (context !== undefined) (project.contexts ??= {})[key] = context;
     // What the turn changed of the team's library is kept, under its name, in the library's history.
     if (TURN[role].access === 'write') {
@@ -903,7 +906,7 @@ export class Flow {
     // a step, which holds no work and may hold the settings it failed on, the role starts afresh; and
     // a session reset while the turn went on stays reset.
     if (project.sessions[key] === resume) {
-      if (threadId && (resume || completed || stepped || usageWriteFailed || signal?.aborted)) project.sessions[key] = threadId;
+      if (threadId && (resume || completed || stepped || used || forLetters || usageWriteFailed || signal?.aborted)) project.sessions[key] = threadId;
       else delete project.sessions[key];
     }
     // The project's model, left to the backend, is what a call without a model of its own reported.
@@ -912,7 +915,6 @@ export class Flow {
       project.model = model;
     }
     // A turn Argus ended to give it its letters is no failure: its CLI's exit (a SIGTERM) is not recorded as one.
-    const forLetters = !completed && !signal?.aborted && !usageWriteFailed && !unpaid && waiting && await waiting;
     if (usageWriteFailed) {
       // Storage trouble is a project-wide hold. Sending a Manager or retrying the task would incur another call.
       (project.failures ??= []).push({ role, task: task?.id ?? null, error: error!, usageWriteFailed });

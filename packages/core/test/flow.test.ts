@@ -1212,6 +1212,15 @@ test('a message whose tasks wait on each other is answered once the last of them
   assert.equal(qa(store, await flow.settled(id)).status, 'done');
 });
 
+test('a charged first turn keeps its session even if it sent no visible step', async t => {
+  const { store, id } = await setup(t, []);
+  const flow = new Flow(store, async () => ({
+    callId: 'paid', threadId: 'session-with-usage', completed: false, error: 'interrupted', model: 'test', handoff: null, ms: 1,
+    usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, cost_usd: 0.01 },
+  }));
+  assert.equal((await say(flow, id, 'Run it.')).sessions.manager, 'session-with-usage');
+});
+
 test('a new session whose turn did work before it failed is gone on in, though nothing was counted', async t => {
   const { store, id } = await setup(t, []);
   const requests: AgentRequest[] = [];
@@ -1651,6 +1660,25 @@ test('a turn that finished before its letter timer cancels it instead of interru
   second.open();
   await flow.settled(id);
   assert.deepEqual([early, cuts], [0, 1]);
+});
+
+test('a confirmed first-turn delivery cut preserves the thread before any visible step', async t => {
+  const held = gate();
+  const { flow, id, requests, callAgent, events } = await setup(t, [
+    toEngineer, { role: 'engineer', waits: held.shut, cut: true },
+    { role: 'manager', to: 'engineer', letter: 'Read the second table.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, { deliverLettersAfterMs: 1 });
+  callAgent.interrupt = async () => { held.open(); return true; };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'More data.');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  const cut = events().find(event => event.type === 'call.end' && event.cut === 'letters');
+  assert.ok(cut?.type === 'call.end' && cut.threadId);
+  const next = requests.filter(request => request.role === 'engineer')[1]!;
+  assert.equal(next.resume, cut.threadId);
+  assert.match(next.prompt, /Read the second table/);
 });
 
 test("a backend that cannot take a letter mid-turn gets the Planner's after a while: Argus ends the turn and it goes on in its session with it", async t => {
