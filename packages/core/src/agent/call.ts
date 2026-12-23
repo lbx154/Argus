@@ -82,6 +82,7 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
     request.signal?.addEventListener('abort', () => { forget(); void closeLive(kept); }, { once: true });
   } else await end(key);
   const confined = await sandboxed();
+  if (request.signal?.aborted) throw new Error('Run cancelled before starting the CLI.');
   const temps = request.role === 'reviewer' ? privatePath('/tmp', request.cwd) : undefined;
   if (temps) mkdirSync(temps, { recursive: true, mode: 0o700 });
   const tempRoot = temps ? mkdtempSync(join(temps, 'review-')) : undefined;

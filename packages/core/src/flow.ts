@@ -667,6 +667,16 @@ export class Flow {
   private readonly steered = new WeakSet<Note>();
   /** The sessions whose turn is under way, by key (project/task.role). */
   private readonly running = new Set<string>();
+  /** A withdrawal ends the task's pending waits as well as its running CLIs. */
+  private readonly taskStops = new WeakMap<Task, AbortController>();
+
+  private turnSignal(task: Task | null): AbortSignal | undefined {
+    const parent = this.options.signal;
+    if (!task) return parent;
+    let stop = this.taskStops.get(task);
+    if (!stop) this.taskStops.set(task, stop = new AbortController());
+    return parent ? AbortSignal.any([parent, stop.signal]) : stop.signal;
+  }
   /** A letter timer belongs to the turn it was set for, even when the session continues. */
   private readonly delivering = new Map<string, { timer: ReturnType<typeof setTimeout>; interrupt?: Promise<boolean> }>();
 
@@ -727,7 +737,7 @@ export class Flow {
       const reaches = (from: string, target: string, visited = new Set<string>()): boolean =>
         from === target || !visited.has(from) && Boolean(visited.add(from)) && (accepted.get(from) ?? []).some(next => reaches(next, target, visited));
       // Save the entire plan with the consumed inbox prefix before recording
-      // individual changes, steering live turns, or ending withdrawn tasks.
+      // individual changes or steering live turns. Withdrawals stop immediately.
       const afterSave: (() => void | Promise<void>)[] = [];
       let created = 0;
       for (const [at, letter] of letters.entries()) {
@@ -839,8 +849,9 @@ export class Flow {
                      turn: { refused?: string; answers?: string; input_id?: string; planner_inputs?: number; look?: true; retried?: true; afresh?: string; nudged?: number } = {}): Promise<AgentResult | null> {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
-    const { signal } = this.options;
-    if (signal?.aborted || usageHeld(project)) return null;
+    const signal = this.turnSignal(task);
+    const cancelled = () => signal?.aborted || usageHeld(project) || task?.status === 'closed';
+    if (cancelled()) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
     // A session past the project's limit of context goes on in a fresh one, which searches the old one's record.
@@ -864,7 +875,7 @@ export class Flow {
     this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
     const packs = await prepare(this.store.home);
-    if (usageHeld(project) || signal?.aborted) {
+    if (cancelled()) {
       this.record(project, { type: 'call.end', role, ...where, callId: '', threadId: null, completed: false,
         error: project.error ?? 'Stopped during setup.', model: null, usage: null, ms: 0 });
       return null;
@@ -906,9 +917,9 @@ export class Flow {
       const waiting = this.clearDelivery(session);
       if (task && task.status !== 'open') return null;
       if (waiting && await waiting) return this.call(project, role, task, prompt, turn);
-      const again = await this.tryAgain(project, role, key, turn, error);
+      const again = await this.tryAgain(project, role, key, turn, error, signal);
       if (again) return this.call(project, role, task, prompt, again);
-      if (!signal?.aborted && !turn.look) this.fail(project, role, task, error);
+      if (!cancelled() && !turn.look) this.fail(project, role, task, error);
       return null;
     }
     this.running.delete(session);
@@ -979,9 +990,9 @@ export class Flow {
       const { refused: _, nudged: __, ...rest } = turn;
       return this.call(project, role, task, prompt, { ...rest, afresh: error ?? '' });
     }
-    const again = !completed && !unpaid ? await this.tryAgain(project, role, key, turn, error ?? 'The turn failed.') : null;
+    const again = !completed && !unpaid ? await this.tryAgain(project, role, key, turn, error ?? 'The turn failed.', signal) : null;
     if (again) return this.call(project, role, task, prompt, again);
-    if (!signal?.aborted && !turn.look) this.fail(project, role, task, completed ? `The ${role}'s hand-off was refused: ${error}` : error ?? `The ${role}'s turn failed.`, unpaid);
+    if (!cancelled() && !turn.look) this.fail(project, role, task, completed ? `The ${role}'s hand-off was refused: ${error}` : error ?? `The ${role}'s turn failed.`, unpaid);
     return null;
   }
 
@@ -990,8 +1001,8 @@ export class Flow {
   /** How a call that failed goes on by itself, if it does: first in its session, as most failures pass;
    * then in a new one, for a session that itself cannot go on. A new one has lost the session's memory, not
    * its work. The Manager's failure shows at once to the operator who is talking to it. */
-  private async tryAgain<Turn extends { look?: true; retried?: true; afresh?: string; refused?: string; nudged?: number }>(project: Project, role: Role, key: string, turn: Turn, error: string): Promise<Turn | null> {
-    const { retryFailedAfterMs: wait, signal } = this.options;
+  private async tryAgain<Turn extends { look?: true; retried?: true; afresh?: string; refused?: string; nudged?: number }>(project: Project, role: Role, key: string, turn: Turn, error: string, signal?: AbortSignal): Promise<Turn | null> {
+    const { retryFailedAfterMs: wait } = this.options;
     if (wait === undefined || role === 'manager' || turn.look || signal?.aborted) return null;
     if (turn.afresh !== undefined || (turn.retried && !project.sessions[key])) return null;
     await pause(wait, signal);
@@ -1067,7 +1078,7 @@ export class Flow {
   }
 
   /** Queue the unread mail with the change of holder. Commit the close only once
-   * its caller has queued the result, before notifying anyone or ending sessions. */
+   * its caller has queued the result, before notifying anyone. */
   private stageClose(project: Project, task: Task, from: Role, letter: string): () => void {
     const returned: ManagerLetter[] = [];
     for (const note of task.unread ?? []) {
@@ -1077,6 +1088,11 @@ export class Flow {
     }
     delete task.unread;
     Object.assign(task, { status: 'closed', note: { from, text: letter } });
+    // Revoke access now. A later write of this plan or any of its events can fail.
+    this.taskStops.get(task)?.abort();
+    closeLetterbox(`${project.id}/${task.id}.`);
+    void this.callAgent.close?.(`${project.id}/${task.id}.`).catch(error =>
+      process.stderr.write(`${project.id}/${task.id}: could not close the task sessions: ${String(error)}\n`));
     return () => {
       this.finishClose(project, task);
       for (const waiting of returned) this.notifyManager(project, waiting);
@@ -1091,8 +1107,6 @@ export class Flow {
         this.record(project, { type: 'task.worktree', task: task.id, dir: task.place.dir, ...deleted ? { removed: true } : { kept: true } });
       } catch (error) { this.record(project, { type: 'task.worktree', task: task.id, dir: task.place.dir, error: String(error) }); }
     }
-    closeLetterbox(`${project.id}/${task.id}.`);
-    void this.callAgent.close?.(`${project.id}/${task.id}.`);
   }
 
   /** The question's letter is in the record already; its asker waits for the answer. */

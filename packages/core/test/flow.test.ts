@@ -1839,6 +1839,66 @@ test("a project with a publish remote is pushed there when a task closes, Argus'
   assert.equal(page.stdout.split('\n')[0], readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8').split('\n')[0]);
 });
 
+for (const failure of ['throw', 'result']) test(`withdrawal during the retry delay prevents another writable turn (${failure})`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = gate();
+  const { flow, id, store, requests, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', waits: first.shut, to: 'planner', letter: 'A covered B.' },
+    { role: 'engineer', ...failure === 'throw' ? { throws: 'temporary failure' } : { cut: true } },
+    noted,
+    { role: 'planner', to: 'engineer', letters: ['Stop B.'], tasks: [{ task: 't2', after: [], withdraw: true }] },
+  ], undefined, { retryFailedAfterMs: 60_000 });
+  await flow.say(id, 'Run both');
+  while (!events().some(e => e.type === 'call.end' && e.task === 't2')) await tick();
+  first.open();
+  while (store.load(id).tasks[1]?.status !== 'closed') await tick();
+  t.mock.timers.tick(60_001);
+  const done = await flow.settled(id);
+  assert.equal(requests.filter(request => request.session === `${id}/t2.engineer`).length, 1);
+  assert.equal(events().filter(e => e.type === 'call.start' && e.task === 't2').length, 1);
+  assert.deepEqual(done.failures ?? [], []);
+  assert.equal(done.status, 'idle');
+});
+
+test('a task closed during setup cannot start its backend', async t => {
+  const { store, id, requests, callAgent, events } = await setup(t, [toEngineer]);
+  const flow = new Flow(store, callAgent, { onEvent: event => {
+    if (event.type === 'call.start' && event.task === 't1') queueMicrotask(() => flow.edit(id, project => {
+      project.tasks[0]!.status = 'closed';
+    }));
+  } });
+  await say(flow, id, 'Start then withdraw');
+  assert.deepEqual(requests.map(request => request.role), ['manager']);
+  assert.ok(events().some(e => e.type === 'call.end' && e.task === 't1' && !e.callId && !e.completed));
+});
+
+test('a failed event append cannot skip cancellation of a withdrawn task in the saved plan', async t => {
+  const second = gate();
+  const { store, id, flow, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', to: 'planner', letter: 'A replaced B.' },
+    { role: 'engineer', waits: second.shut, cut: true }, noted,
+    { role: 'planner', to: 'engineer', letters: ['New task', 'Cancel B.'],
+      tasks: [{ task: '', after: [] }, { task: 't2', after: [], withdraw: true }] },
+    { role: 'engineer', to: 'manager', letter: 'Result.' }, report,
+  ]);
+  let closed = false;
+  callAgent.close = async prefix => { if (prefix === `${id}/t2.`) closed = true; };
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    if (event.type === 'task.added' && event.task.id === 't3') throw new Error('event append failed');
+    append(key, event);
+  });
+  await flow.say(id, 'Run both');
+  while (store.load(id).tasks[1]?.status !== 'closed') await tick();
+  second.open();
+  await flow.settled(id);
+  assert.ok(closed);
+});
+
 test("the Planner withdraws an open task: its turn under way stops, the task closes with the Planner's letter, and nothing is retried", async t => {
   // virtiofs t15: told its work was done by t25, it went on redoing it for hours, a letter being all the Planner had.
   let release = (): void => {};
