@@ -99,6 +99,25 @@ test('snapshots share the record reading, read appended usage bytes, and wait fo
   assert.deepEqual(reads, [[fs.statSync(usagePath).size, 0]]);
 });
 
+test('damaged usage keeps known charges as a lower bound without inventing calls', t => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'argus-usage-damaged-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const project = store.create({ workdir: home, request: '', backend: 'codex', model: null });
+  const file = join(store.dir(project.id), 'usage.jsonl');
+  const live = { since: null, calls: [], requests: [] };
+  const torn = '{"cost_usd":{"cost_usd":0.5}\n';
+  fs.writeFileSync(file, torn);
+  const first = snapshot(store, project, live);
+  assert.deepEqual([first.spend_status, first.spend_usd, first.usage_summary!.call_count], ['partial', null, 0]);
+  const known = '{"cost_usd":0.25}\n';
+  fs.appendFileSync(file, known);
+  const later = snapshot(store, project, { ...live, calls: [{ role: 'engineer', task: 't1', started_ts: 1 }] });
+  assert.deepEqual([later.spend_status, later.spend_usd, later.usage_summary!.call_count], ['partial', 0.25, 1]);
+  assert.equal(projectRow(store, project, live).spend_status, 'partial');
+  assert.equal(fs.readFileSync(file, 'utf8'), torn + known);
+});
+
 test('unpriced-only usage keeps the unknown cost and zero-cost calls remain priced', t => {
   const home = fs.mkdtempSync(join(tmpdir(), 'argus-unpriced-reading-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

@@ -4,7 +4,7 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
-  newestPerRole, SNAPSHOT_SCHEMA_VERSION, type BacklogItem, type BacklogSummary, type Daemon, type DeliveryReceipt, type EventMsg, type OperatorDecisionCard, type ProjectRow,
+  isJsonObject, newestPerRole, SNAPSHOT_SCHEMA_VERSION, type BacklogItem, type BacklogSummary, type Daemon, type DeliveryReceipt, type EventMsg, type OperatorDecisionCard, type ProjectRow,
   type Snapshot, type ProjectUsageSummary, type UsageSummaryRecord, type ConversationPage, type ProjectWorkStatus,
 } from '@argus/contracts';
 import { summarizeUsage } from '@argus/runtime';
@@ -68,7 +68,7 @@ function delivered({ letter, open = [], snapshots, title, ts }: Extract<Recorded
 /** The JSON lines of a file from byte `from` on, and the byte after the last of them, where the
  * next read starts: a line not yet ended waits for it. A line cut short (a full disk, a killed
  * process) is left out rather than failing every read. */
-export function jsonLines(path: string, from = 0): { rows: Record<string, unknown>[]; end: number } {
+export function jsonLines(path: string, from = 0): { rows: Record<string, unknown>[]; end: number; damaged?: true } {
   let bytes: Buffer;
   try {
     const file = openSync(path, 'r');
@@ -78,9 +78,17 @@ export function jsonLines(path: string, from = 0): { rows: Record<string, unknow
     } finally { closeSync(file); }
   } catch { return { rows: [], end: from }; }
   const ended = bytes.lastIndexOf('\n') + 1;
-  const rows = bytes.toString('utf8', 0, ended).split('\n')
-    .flatMap(line => { try { return line ? [JSON.parse(line) as Record<string, unknown>] : []; } catch { return []; } });
-  return { rows, end: from + ended };
+  const rows: Record<string, unknown>[] = [];
+  let damaged = false;
+  for (const line of bytes.toString('utf8', 0, ended).split('\n')) {
+    if (!line) continue;
+    try {
+      const row: unknown = JSON.parse(line);
+      if (isJsonObject(row)) { rows.push(row); continue; }
+    } catch { /* Preserve other complete records. */ }
+    damaged = true;
+  }
+  return { rows, end: from + ended, ...damaged && { damaged: true } };
 }
 
 export const readEvents = (store: Store, id: string): Recorded[] =>
@@ -223,7 +231,9 @@ export function follow(store: Store, id: string): () => EventMsg[] {
   };
 }
 
-function usage(rows: Record<string, unknown>[], calls: Live['calls'] = [], now = 0): ProjectUsageSummary {
+interface UsageLines { rows: Record<string, unknown>[]; damaged?: true }
+
+function usage({ rows, damaged }: UsageLines, calls: Live['calls'] = [], now = 0): ProjectUsageSummary {
   const grouped = { by_role: new Map<string | null, UsageSummaryRecord[]>(), by_model: new Map<string | null, UsageSummaryRecord[]>(), by_date: new Map<string | null, UsageSummaryRecord[]>() };
   const intervals: Array<[number, number]> = [];
   let missing = 0;
@@ -263,7 +273,10 @@ function usage(rows: Record<string, unknown>[], calls: Live['calls'] = [], now =
   const groups = (dimension: keyof typeof grouped) => [...grouped[dimension]]
     .sort(([a], [b]) => (a ?? '').localeCompare(b ?? ''))
     .map(([key, values]) => ({ key, ...summarizeUsage(values) }));
-  return { ...summarizeUsage(records), by_role: groups('by_role'), by_model: groups('by_model'), by_date: groups('by_date'),
+  // A broken physical line need not correspond to exactly one call. Only count the rows we could read.
+  const total = summarizeUsage(records);
+  return { ...total, ...damaged && { pricing_status: 'partial', cost_usd: total.known_cost_usd || null },
+    by_role: groups('by_role'), by_model: groups('by_model'), by_date: groups('by_date'),
     work_duration_ms: duration, calls_without_duration: missing };
 }
 
@@ -331,7 +344,7 @@ const lastActive = (store: Store, id: string): number => statSync(join(store.dir
 export interface Reading {
   end: number;
   /** Complete usage lines and the byte where their next read starts. */
-  usage: { end: number; rows: Record<string, unknown>[]; summary: ProjectUsageSummary };
+  usage: UsageLines & { end: number; summary: ProjectUsageSummary };
   fold: Fold;
   rows: Map<string, EventMsg>;
   roleEvents: EventMsg[];
@@ -352,7 +365,7 @@ export interface Reading {
 }
 
 export function projectRecord(events: Recorded[], reading: Reading = {
-  end: 0, usage: { end: 0, rows: [], summary: usage([]) }, fold: newFold(), rows: new Map(),
+  end: 0, usage: { end: 0, rows: [], summary: usage({ rows: [] }) }, fold: newFold(), rows: new Map(),
   roleEvents: [], round: 0, activityAt: null, lastReply: '', stateLine: 0, calls: new Set(), tasks: new Map(), edits: new Map(), questions: new Map(), delivered: new Map(),
   trace: { ended: new Map(), tasks: new Map() },
   map: { added: new Map(), closed: new Map(), actions: new Map(), opened: new Map(), letters: [], qa: new Map(),
@@ -453,7 +466,8 @@ export function readRecord(store: Store, id: string): Reading {
   reading.end = end;
   const spent = jsonLines(join(store.dir(id), 'usage.jsonl'), reading.usage.end);
   reading.usage.rows.push(...spent.rows);
-  if (spent.rows.length) reading.usage.summary = usage(reading.usage.rows);
+  if (spent.damaged) reading.usage.damaged = true;
+  if (spent.rows.length || spent.damaged) reading.usage.summary = usage(reading.usage);
   reading.usage.end = spent.end;
   readings.set(path, reading);
   return reading;
@@ -542,7 +556,7 @@ export function snapshot(store: Store, project: Project, live: Live): Snapshot {
   const reading = readRecord(store, id);
   const spent = reading.usage.rows;
   const at = readAt();
-  const summary = live.calls.length ? usage(spent, live.calls, at) : reading.usage.summary;
+  const summary = live.calls.length ? usage(reading.usage, live.calls, at) : reading.usage.summary;
   const { calls: made } = reading;
   const calls = spent.filter(call => made.has(String(call.callId)));
   // The model each role's last call ran on: with none chosen, the backend's own default.
