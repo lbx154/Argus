@@ -356,6 +356,18 @@ test('copilot and pi: a role that only reads may run a check under bubblewrap, a
   }
 });
 
+test('a torn usage line cannot swallow the next priced call', async () => {
+  const file = join(root, 'argus', 'usage-recovered.jsonl');
+  mkdirSync(join(root, 'argus'), { recursive: true });
+  const torn = '{"cost_usd":';
+  writeFileSync(file, torn);
+  const result = await call('copilot', { output: handoff }, { usageFile: file });
+  const lines = readFileSync(file, 'utf8').split('\n');
+  assert.equal(lines[0], torn);
+  assert.equal(JSON.parse(lines[1]!).callId, result.callId);
+  assert.equal(JSON.parse(lines[1]!).cost_usd, 0.05);
+});
+
 test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {
   const session = 'p-edit/t1.engineer';
   t.after(() => callAgent.close!(session));

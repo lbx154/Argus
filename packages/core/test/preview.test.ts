@@ -92,7 +92,8 @@ test('--preview-url preserves a template hostname on real reading requests; Orig
 // The live audit of 2026-10-31: each deploy or restart of a hosted cockpit broke every preview open or shared.
 test('a preview link outlives its server: after a restart the same project and delivery keep their key', async t => {
   const previewUrl = 'https://js-trial1-*.argusbot.cn';
-  const { request, server, store, path } = await setup(t, { previewUrl });
+  const { request, server, store, path, project } = await setup(t, { previewUrl });
+  await writeFile(join(store.dir(project.id), 'previews.jsonl'), '{"key":');
   const links = [path, `${path}&delivery=d-new`];
   const granted = await Promise.all(links.map(async link => new URL(JSON.parse((await request('localhost', link)).body).url)));
   await server.close();

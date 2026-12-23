@@ -228,9 +228,7 @@ export class Store {
   }
 
   append(id: string, event: FlowEvent): void {
-    const path = join(this.dir(id), 'events.jsonl');
-    // A line cut short (a crash, a full disk) is ended first, so it alone is lost, not the line after it.
-    appendFileSync(path, `${endsLine(path) ? '' : '\n'}${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+    appendRecords(join(this.dir(id), 'events.jsonl'), { ts: new Date().toISOString(), ...event });
   }
 
   list(): Project[] {
@@ -252,10 +250,18 @@ export const modelOf = (project: Pick<Project, 'model' | 'models'>, role: Role):
 /** The reasoning effort of a role's calls: its own where one is set, else the project's. */
 export const effortOf = (project: Pick<Project, 'effort' | 'efforts'>, role: Role): string | undefined => project.efforts?.[role] ?? project.effort;
 
+/** Preserve a torn record after a crash or full disk, and give the next record its own line. */
+export function appendRecords(path: string, ...records: object[]): void {
+  appendFileSync(path, (endsLine(path) ? '' : '\n') + records.map(row => JSON.stringify(row)).join('\n') + '\n');
+}
+
 /** Whether a file is missing, empty, or ends its last line. */
 function endsLine(path: string): boolean {
   let file: number;
-  try { file = openSync(path, 'r'); } catch { return true; }
+  try { file = openSync(path, 'r'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
   try {
     const { size } = fstatSync(file);
     const last = Buffer.alloc(1);

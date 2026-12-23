@@ -4,9 +4,8 @@
 // as it is to an edition of it, saved or not, or in a file between two of its deliveries, read from
 // the copies kept of it as delivered (`keep`).
 
-import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Project, Store } from '../store.js';
+import { appendRecords, type Project, type Store } from '../store.js';
 import { kept, TEXT_LIMIT, textOf, under } from './files.js';
 import { HttpError, type Handler } from './index.js';
 import { jsonLines } from './views.js';
@@ -44,11 +43,12 @@ export function versions(store: Store, project: (id: string) => Project): [strin
       if (typeof source !== 'string' || !source || typeof content !== 'string') throw new HttpError(400, 'an edition is the content of a source', 'invalid_request');
       const first = original(work, source);
       // A save names the version it follows, and is refused after one it never saw.
-      const latest = editions(work.id, source).at(-1)?.version ?? 0;
+      const previous = editions(work.id, source);
+      const latest = previous.at(-1)?.version ?? 0;
       if (base !== latest) throw new HttpError(409, 'A newer version exists. Reload versions before saving.', 'version_conflict');
-      const line = (version: number, content: string, note: string): string =>
-        `${JSON.stringify({ kind: 'artifact', source, version, content, note, created: Date.now() / 1000 })}\n`;
-      appendFileSync(join(store.dir(work.id), 'editions.jsonl'), (latest ? '' : line(0, first, '')) + line(latest + 1, content, String(note)));
+      const edition = (version: number, content: string, note: string): Edition =>
+        ({ kind: 'artifact', source, version, content, note, created: Date.now() / 1000 });
+      appendRecords(join(store.dir(work.id), 'editions.jsonl'), ...previous.length ? [] : [edition(0, first, '')], edition(latest + 1, content, String(note)));
       return { version: latest + 1, content };
     }],
     ['POST', /^\/api\/projects\/([^/]+)\/editions\/artifact\/diff$/, async ({ params: [id], body }) => {

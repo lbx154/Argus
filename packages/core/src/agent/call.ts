@@ -4,9 +4,10 @@
 // output and usage.
 
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PayloadSchema } from '@argus/contracts';
+import { appendRecords } from '../store.js';
 import { KEPT, type AgentRequest, type AgentResult, type Backend, type CallAgent, type Step, type Usage } from '../types.js';
 import { claude } from './claude.js';
 import { codex } from './codex.js';
@@ -161,10 +162,10 @@ async function once(request: AgentRequest): Promise<AgentResult> {
     // What a call used, as its backend reported it; one it reported nothing for (a stopped turn) adds nothing.
     if (result.usage) {
       mkdirSync(dirname(request.usageFile), { recursive: true });
-      appendFileSync(request.usageFile, `${JSON.stringify({
+      appendRecords(request.usageFile, {
         ts: Date.now() / 1000, callId, role: request.role, backend: request.backend, model: result.model,
         ms: result.ms, tokens: tokens(result.usage), cost_usd: result.usage.cost_usd ?? null,
-      })}\n`);
+      });
     }
     return result;
   } finally {
