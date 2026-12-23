@@ -453,6 +453,41 @@ for (const to of ['manager', 'planner'] as const) test(`a task's first closed sn
   for (const request of next.requests) assert.match(request.prompt, /Final calculation/);
 });
 
+for (const first of ['add', 'steer', 'withdraw'] as const) test(`the first Planner snapshot after consuming mail includes the whole batch (${first} first)`, async t => {
+  const controller = new AbortController();
+  const items = [
+    { action: 'add', task: '', letter: 'Third task' },
+    { action: 'steer', task: 't1', letter: 'Additional data' },
+    { action: 'withdraw', task: 't2', letter: 'Already covered' },
+  ].sort((a, b) => Number(b.action === first) - Number(a.action === first));
+  const { flow, id, store, requests } = await setup(t, [{
+    role: 'planner', to: 'engineer', letters: [...items.map(row => row.letter), 'Fourth task'],
+    tasks: [...items.map(row => ({ task: row.task, after: [], ...row.action === 'withdraw' && { withdraw: true as const } })),
+      { task: '', after: ['t3'] }],
+  }], controller);
+  const project = store.load(id);
+  project.status = 'working';
+  project.inbox = ['Plan this batch.'];
+  project.tasks = ['t1', 't2'].map(key => ({ id: key, title: key, objective: key, status: 'open', from: 'planner',
+    holder: 'engineer', note: null, ...key === 't2' && { after: ['t1'] } }));
+  project.questions.push({ task: 't1', role: 'engineer', question: 'Which input?' });
+  store.save(project);
+  const save = store.save.bind(store);
+  let committed: Project | undefined;
+  t.mock.method(store, 'save', (next: Project) => {
+    save(next);
+    if (!committed && !next.inbox.length) { committed = store.load(id); controller.abort(); }
+  });
+  flow.resume(id);
+  await flow.settled(id);
+  assert.deepEqual(requests.map(r => r.role), ['planner']);
+  assert.ok(committed);
+  assert.deepEqual(committed.tasks.map(task => task.id), ['t1', 't2', 't3', 't4']);
+  assert.deepEqual(committed.tasks[0]!.unread, [{ from: 'planner', text: 'Additional data' }]);
+  assert.equal(committed.tasks[1]!.status, 'closed');
+  assert.deepEqual(committed.tasks[3]!.after, ['t3']);
+});
+
 test('an interruption after recording an answer preserves the answer and wakes its task on restart', async t => {
   const { flow, id, store, home } = await setup(t, [toEngineer, { role: 'engineer', to: 'operator', letter: 'Which column?' }]);
   const asked = await say(flow, id, 'Compute a total');

@@ -497,7 +497,7 @@ export class Flow {
           await this.taskLetter(project, 'manager', id, brief);
           this.sendOn(project, id);
         }
-        else this.open(project, 'manager', brief);
+        else this.record(project, { type: 'task.added', task: this.open(project, 'manager', brief) });
       }
       else {
         project.inbox.push(handedTo('manager', null, brief));
@@ -726,7 +726,9 @@ export class Flow {
       const accepted = new Map<string, string[]>();
       const reaches = (from: string, target: string, visited = new Set<string>()): boolean =>
         from === target || !visited.has(from) && Boolean(visited.add(from)) && (accepted.get(from) ?? []).some(next => reaches(next, target, visited));
-      const steers: Promise<void>[] = [];
+      // Save the entire plan with the consumed inbox prefix before recording
+      // individual changes, steering live turns, or ending withdrawn tasks.
+      const afterSave: (() => void | Promise<void>)[] = [];
       let created = 0;
       for (const [at, letter] of letters.entries()) {
         const { task: id = '', after = [], withdraw } = tasks?.[at] ?? {};
@@ -742,13 +744,20 @@ export class Flow {
               accepted.set(own, waits);
             }
           }
-          this.open(project, 'planner', letter, waits, added);
+          const task = this.open(project, 'planner', letter, waits, added);
+          const event: FlowEvent = { type: 'task.added', task: { ...task } };
+          afterSave.push(() => this.record(project, event));
+        } else if (withdraw) {
+          const task = openTasks(project).find(task => task.id === id);
+          if (task) afterSave.push(this.stageClose(project, task, 'planner', letter));
+          else this.returnLetter(project, 'planner', id, letter);
+        } else {
+          const offer = this.stageLetter(project, 'planner', id, letter);
+          if (offer) afterSave.push(offer);
         }
-        else if (withdraw) this.withdraw(project, id, letter);
-        else steers.push(this.taskLetter(project, 'planner', id, letter));
       }
-      await Promise.all(steers);
       this.store.save(project);
+      await Promise.all(afterSave.map(deliver => deliver()));
     }
     else if (to === 'operator') this.ask(project, 'planner', null, read(handoff));
     else if (to === 'manager') {
@@ -758,26 +767,25 @@ export class Flow {
     }
   }
 
-  /** The Planner ends an open task, its letter the task's last word: the turn under way stops (close ends its
-   * sessions), and what it did stays where it is. On virtiofs a task told its work was done elsewhere went on
-   * redoing it for hours, a letter being all the Planner had. */
-  private withdraw(project: Project, id: string, letter: string): void {
-    const task = openTasks(project).find(task => task.id === id);
-    if (!task) return this.returnLetter(project, 'planner', id, letter);
-    const finish = this.stageClose(project, task, 'planner', letter);
-    finish();
-  }
-
   /** A letter stays on its task till a turn that read it ends; a backend that takes one reads it as it goes. */
   private async taskLetter(project: Project, from: Note['from'], id: string, letter: string): Promise<void> {
+    const offer = this.stageLetter(project, from, id, letter);
+    this.store.save(project);
+    if (offer) await offer();
+  }
+
+  private stageLetter(project: Project, from: Note['from'], id: string, letter: string): (() => Promise<void>) | undefined {
     const task = openTasks(project).find(task => task.id === id);
-    if (!task) return this.returnLetter(project, from, id, letter);
+    if (!task) { this.returnLetter(project, from, id, letter); return; }
     const note = { from, text: letter };
     (task.unread ??= []).push(note);
-    this.store.save(project);
-    const session = `${project.id}/${task.id}.${task.holder}`;
-    if (await this.callAgent.steer?.(session, letterPrompt(from, letter))) this.steered.add(note);
-    else if ((from === 'planner' || from === 'manager') && this.running.has(session)) this.deliverLater(project, task, note, session);
+    return async () => {
+      // A later instruction in this plan may have withdrawn the task.
+      if (!task.unread?.includes(note)) return;
+      const session = `${project.id}/${task.id}.${task.holder}`;
+      if (await this.callAgent.steer?.(session, letterPrompt(from, letter))) this.steered.add(note);
+      else if ((from === 'planner' || from === 'manager') && this.running.has(session)) this.deliverLater(project, task, note, session);
+    };
   }
 
   /** A turn that ended on its own must not leave its timer to cut off the next turn or hold the CLI open. */
@@ -1030,7 +1038,6 @@ export class Flow {
       id: `t${project.tasks.length + 1}`, title: named, from, objective: letter, status: 'open', holder: 'engineer', note: null, ...waits.length ? { after: waits } : {},
     };
     project.tasks.push(task);
-    this.record(project, { type: 'task.added', task });
     return task;
   }
 
