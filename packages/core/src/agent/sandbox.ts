@@ -21,7 +21,7 @@ export function sandboxed(): Promise<boolean> {
     // namespaces and Node with system software alone, before opening a project or its login.
     const child = execFile('bwrap', [
       ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-      ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...nodeRuntime(process.env.PATH),
+      ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...runtimeTools(process.env.PATH),
       '--', '/run/argus/bin/node', '--version',
     ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
       clearTimeout(timer);
@@ -187,12 +187,37 @@ function gitCommonDir(cwd: string): string[] {
 }
 
 const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/sys'];
-// Give skills this process's Node even when a native CLI needs no interpreter and PATH
-// selects an older system Node. No other executable from the installation comes with it.
-const nodeRuntime = (path: string | undefined): string[] => [
-  '--ro-bind', real(process.execPath), '/run/argus/bin/node',
-  '--setenv', 'PATH', ['/run/argus/bin', path].filter(Boolean).join(delimiter),
-];
+/** Elan's proxy needs its home. Use only an already installed toolchain, without exposing
+ * the proxy's settings or running a host installer on a project's lean-toolchain file. */
+function leanRoot(): string | undefined {
+  const lean = which('lean');
+  if (!lean) return;
+  const elan = real(process.env.ELAN_HOME || join(homedir(), '.elan'));
+  const versions = join(elan, 'toolchains');
+  let root = dirname(dirname(real(lean)));
+  if (root === elan) {
+    const selected = process.env.ELAN_TOOLCHAIN || /^default_toolchain\s*=\s*"([^"]+)"/m.exec(read(join(elan, 'settings.toml')))?.[1];
+    if (!selected) return;
+    root = join(versions, selected.replaceAll('/', '--').replaceAll(':', '---'));
+  }
+  if (dirname(root) === versions && real(root) === root && isFile(join(root, 'lib', 'lean', 'Init.olean'))) return root;
+  return;
+}
+
+/** Only the runtime files, read-only. Keep the rest of the host's installation and home private. */
+function runtimeTools(path: string | undefined): string[] {
+  const args = ['--ro-bind', real(process.execPath), '/run/argus/bin/node'];
+  const solver = which('z3');
+  if (solver && solver === real(solver)) args.push('--ro-bind', solver, '/run/argus/bin/z3');
+  const lean = leanRoot();
+  if (lean) {
+    for (const part of ['lib', 'bin/lean', 'bin/lake', 'bin/cadical']) {
+      const file = join(lean, part);
+      if (file === real(file)) args.push('--ro-bind-try', file, file);
+    }
+  }
+  return [...args, '--setenv', 'PATH', ['/run/argus/bin', lean && join(lean, 'bin'), path].filter(Boolean).join(delimiter)];
+}
 
 /** `argv` under bubblewrap, seeing only what the call is given. */
 export function confine(argv: string[], request: AgentRequest, temp?: string): string[] {
@@ -249,7 +274,7 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
     '--proc', '/proc', '--dev-bind', '/dev', '/dev', '--tmpfs', '/dev/shm',
     ...temp ? ['--bind', temp, '/tmp'] : ['--tmpfs', '/tmp'],
     ...ordered.flatMap(([source, target, writable]) => [writable ? '--bind-try' : '--ro-bind-try', source, target]),
-    ...nodeRuntime(request.env?.PATH ?? process.env.PATH),
+    ...runtimeTools(request.env?.PATH ?? process.env.PATH),
     // The sandbox ends with the CLI, and everything in it: a session's CLI outlives what it started.
     '--setenv', 'TMPDIR', '/tmp', '--setenv', 'XDG_CACHE_HOME', join(homedir(), '.cache'), '--setenv', 'npm_config_cache', join(homedir(), '.cache', 'npm'),
     '--chdir', cwd, '--', executable, ...args,

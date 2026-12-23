@@ -183,6 +183,32 @@ test('a native shell in either role uses the running Node and sees only its proj
   }
 });
 
+test('only the selected Lean tools and the standalone solver enter the private home read-only', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
+  const elan = join(home, '.elan');
+  const selected = join(elan, 'toolchains', 'leanprover--lean4---v4.1');
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  for (const dir of [join(elan, 'bin'), join(selected, 'bin'), join(selected, 'lib', 'lean'), join(home, 'solver')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(elan, 'settings.toml'), 'default_toolchain = "leanprover/lean4:v4.1"\n');
+  writeFileSync(join(selected, 'lib', 'lean', 'Init.olean'), 'library');
+  for (const file of [join(elan, 'bin', 'lean'), join(selected, 'bin', 'lean'), join(selected, 'bin', 'lake'),
+    join(selected, 'bin', 'cadical'), join(home, 'solver', 'z3')]) writeFileSync(file, '#!/bin/sh\necho installed\n', { mode: 0o755 });
+  for (const file of [join(elan, 'toolchains', 'other'), join(home, 'solver', 'private')]) writeFileSync(file, 'private');
+  process.env.PATH = [join(elan, 'bin'), join(home, 'solver'), path].join(delimiter);
+  const [file, ...args] = confine(['/bin/sh', '-ec', `
+    lean; lake; cadical; z3
+    test -r "$HOME/.elan/toolchains/leanprover--lean4---v4.1/lib/lean/Init.olean"
+    test ! -e "$HOME/.elan/settings.toml"
+    test ! -e "$HOME/.elan/toolchains/other"
+    test ! -e "$HOME/solver/private"
+    if (echo changed > "$(command -v lean)") 2>/dev/null; then exit 11; fi
+  `], { backend: 'copilot', role: 'engineer', form: 'engineer', prompt: '', cwd: work, access: 'write', callsDir: '', usageFile: '' });
+  const result = spawnSync(file!, args, { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), Array(4).fill('installed'));
+});
+
 test('under bubblewrap codex reads the files its config names, however the config quotes them', { skip: process.platform !== 'linux' && 'Linux only' }, t => {
   const codexHome = join(root, 'codex-home');
   mkdirSync(join(root, 'catalog'), { recursive: true });

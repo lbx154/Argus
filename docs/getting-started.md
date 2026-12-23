@@ -25,6 +25,13 @@ On macOS and Windows, Argus uses the CLI's own
 sandbox or permission settings where it has them: Codex's `workspace-write` (on Windows
 its sandbox that needs no administrator), Claude Code's `acceptEdits`.
 
+On Linux, `node` inside the sandbox is the executable that started Argus. For Lean,
+put Elan's proxy or the installed toolchain's `bin` directory on the host PATH. The
+sandbox exposes the installed Elan default (or `ELAN_TOOLCHAIN` selection) read-only,
+limited to Lean, Lake, CaDiCaL and their libraries. It does not run Elan to download
+a toolchain or share the user's Elan settings. A standalone Z3 executable directly
+on PATH is also available read-only. Install project-specific dependencies in the workspace.
+
 | Backend | `--backend` | Install | Sign in |
 |---|---|---|---|
 | OpenAI Codex CLI | `codex` (default) | `npm install -g @openai/codex@latest` | `codex login` |
