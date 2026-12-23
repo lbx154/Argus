@@ -1102,6 +1102,24 @@ test('a model tried or a draft rewritten counts in what was spent, but not as wh
   assert.deepEqual([after.last_call?.model, after.roles.find(role => role.role === 'manager')?.model], ['fake-model', 'fake-model']);
 });
 
+test('deleting a project waits for an interrupted model probe to finish recording its charge', async t => {
+  let release!: () => void;
+  const until = new Promise<void>(resolve => { release = resolve; });
+  const { store, requests, call, post } = await setup(t, [{ role: 'manager', to: 'operator', letter: 'ok', until }]);
+  const { id } = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  const base = `/api/projects/${id}`;
+  const probe = post(base + '/model-choices/probe', { model: 'test' });
+  await eventually(async () => requests.length, size => size === 1);
+  const first = await call(base, { method: 'DELETE' });
+  release();
+  await (await probe).json();
+  assert.equal(first.status, 409);
+  assert.ok(requests[0]!.signal?.aborted);
+  const receipts = await readFile(join(store.dir(id), 'usage.jsonl'), 'utf8');
+  assert.equal(JSON.parse(receipts).cost_usd, 0.01);
+  assert.equal((await call(base, { method: 'DELETE' })).status, 200);
+});
+
 test('deleting a project stops its work and moves its directory to the trash, its workdir left as it is', async t => {
   const { home, call, get, post } = await setup(t, [{ role: 'manager', to: 'engineer', letter: brief }, { role: 'engineer', hang: true }]);
   const remove = (sid: string) => call(`/api/projects/${sid}`, { method: 'DELETE' });

@@ -22,6 +22,7 @@ export class Runs {
   private readonly active = new Map<string, Active>();
   /** A failed run may have scheduled a Manager look. Its old state is never reused. */
   private readonly reviews = new Map<string, Flow>();
+  private readonly standaloneCalls = new Map<AbortController, { id: string; done: Promise<AgentResult> }>();
   private closing = false;
   /** Message requests whose Manager turn has not ended, by project. */
   private readonly requests = new Map<string, Set<string>>();
@@ -45,6 +46,20 @@ export class Runs {
 
   /** Drafts and model probes run separately from the conversation but charge the same project. */
   async standalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
+    if (this.closing) throw new Error('Argus is shutting down. Send the request again after restart.');
+    const controller = new AbortController();
+    const done = this.runStandalone(id, purpose, { ...request, signal: controller.signal });
+    this.standaloneCalls.set(controller, { id, done });
+    try { return await done; }
+    finally { this.standaloneCalls.delete(controller); }
+  }
+
+  /** These calls have no conversation row, but still need their project directory. */
+  hasStandalone(id: string): boolean {
+    return [...this.standaloneCalls.values()].some(call => call.id === id);
+  }
+
+  private async runStandalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
     const project = this.store.load(id);
     if (usageHeld(project)) throw new Error(project.error ?? 'Check the failed usage write before resuming.');
     const result = await this.callAgent({ ...request, canRetry: () => !this.closing && !usageHeld(this.store.load(id)) });
@@ -78,6 +93,7 @@ export class Runs {
   /** Stop the work and interrupt every call under way; only the operator starts it again. */
   stop(id: string): void {
     this.cancelReview(id);
+    for (const [controller, call] of this.standaloneCalls) if (call.id === id) controller.abort();
     const active = this.active.get(id);
     if (active) {
       active.flow.stop(id);
@@ -96,6 +112,8 @@ export class Runs {
     for (const id of this.reviews.keys()) this.cancelReview(id);
     const active = [...this.active.values()];
     for (const { controller } of active) controller.abort();
+    for (const controller of this.standaloneCalls.keys()) controller.abort();
+    await Promise.allSettled([...this.standaloneCalls.values()].map(call => call.done));
     await Promise.all(active.map(({ settled }) => settled));
     closeLetterbox('');
     await this.callAgent.close?.('');

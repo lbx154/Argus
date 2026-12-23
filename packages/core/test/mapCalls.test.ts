@@ -103,6 +103,30 @@ for (const action of ['resume', 'stop', 'close', 'accounting hold', 'review']) {
   });
 }
 
+test('shutdown waits for a draft receipt and refuses subsequent standalone calls', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-shutdown-draft-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const project = store.create({ request: '', workdir: '', backend: 'copilot', model: null });
+  let release!: () => void, stopped = false, finished = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const runs = new Runs(store, async request => {
+    request.signal?.addEventListener('abort', () => { stopped = true; });
+    await held;
+    return { callId: 'draft', threadId: 'temp', completed: false, error: 'stopped', model: null, usage: null, ms: 1, handoff: null };
+  }, () => {});
+  const draft = () => runs.standalone(project.id, 'rewrite', { backend: 'copilot', form: 'manager', role: 'manager', prompt: 'draft',
+    access: 'read', cwd: project.workdir, usageFile: join(home, 'usage'), callsDir: home });
+  const running = draft();
+  const closing = runs.stopAll().then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  const early = finished;
+  release();
+  await Promise.all([running, closing]);
+  assert.deepEqual([stopped, early, finished], [true, false, true]);
+  await assert.rejects(draft(), /shutting down/);
+});
+
 test('shutdown refuses new work and requests waiting for an aborted flow to settle', async t => {
   const home = mkdtempSync(join(tmpdir(), 'argus-shutdown-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
