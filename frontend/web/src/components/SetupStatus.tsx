@@ -5,6 +5,7 @@ import { api, mobilePairingUrl, type ConfigSnapshot } from '../api';
 import { useI18n } from '../i18n';
 import { backendLabel } from '../lib/backend';
 import { requestFailureText } from '../lib/requestFailure';
+import { SandboxWarning } from './WorkspaceShell';
 
 export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSnapshot }) {
   const { locale, t } = useI18n();
@@ -27,7 +28,8 @@ export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSn
           {row.detail && <dd className="mt-1 break-words text-xs text-ink-faint">{row.detail}</dd>}
         </div>)}
       </dl>
-      <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.bubblewrap
+      {data.sandbox.unsandboxed && <SandboxWarning zh={zh} />}
+      <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.unsandboxed ? null : data.sandbox.bubblewrap
         ? zh ? 'Bubblewrap：运行探测成功，角色调用使用系统沙箱。' : 'Bubblewrap: launch probe passed; agent calls use OS isolation.'
         : data.sandbox.platform === 'linux'
           ? data.sandbox.required

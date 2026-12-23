@@ -1,5 +1,7 @@
 /** Metadata returned by the Argus WebAPI. */
 export interface ApiRuntimeIdentity {
+  /** The Linux operator explicitly allowed this process to start after a failed sandbox probe. */
+  unsandboxed?: boolean;
   /** Explicit application route owner; absent on the native Argus workbench. */
   application_routes?: string;
   /** Canonical primary data directory; absent on older servers, null before authentication. */

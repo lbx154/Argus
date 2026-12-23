@@ -90,8 +90,10 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
     const temp = tempRoot;
     const conversation = START[request.backend](request, { confined, schema: formSchema(request.form, request.giver), stem });
     const argv = confined ? confine([request.backend, ...conversation.args], request, temp) : [...launcher(request.backend), ...conversation.args];
+    const env: Record<string, string> = { ...agentEnv(request.backend), ...conversation.env, ...temp && !confined ? { TMPDIR: temp } : {}, ...request.letters ? { ARGUS_LETTERS: request.letters } : {}, ...request.env };
+    delete env.ARGUS_ALLOW_UNSANDBOXED;
     const started: Live = {
-      cli: new Cli(argv, request.cwd, { ...agentEnv(request.backend), ...conversation.env, ...temp && !confined ? { TMPDIR: temp } : {}, ...request.letters ? { ARGUS_LETTERS: request.letters } : {}, ...request.env }),
+      cli: new Cli(argv, request.cwd, env),
       conversation, settings: settings(request), thread: request.resume ?? null, tempRoot,
     };
     live.set(key, started);

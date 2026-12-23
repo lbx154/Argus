@@ -11,6 +11,7 @@ import { retryImport } from './lib/retryImport';
 import { queryRetryPolicy } from './hooks';
 import { persistQueryCache, restoreQueryCache } from './lib/queryPersistence';
 import { loadApplicationBrand } from './applicationBrand';
+import type { ApiMeta } from '../../core/src/protocol';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import 'katex/dist/katex.min.css';
@@ -20,8 +21,6 @@ const App = lazy(() => retryImport(() => import('./App')));
 
 // This build: the entry chunk's own address, fingerprinted by what the build made.
 const build = import.meta.url;
-
-if (import.meta.env.PROD) setStreamEntry(build);
 
 // Runs before the first request so a QR-paired phone is authenticated for
 // every later load, not just the one carrying `?token=`.
@@ -37,6 +36,14 @@ const queryClient = new QueryClient({
     mutations: { networkMode: 'always' },
     queries: { staleTime: 3_000, gcTime: 30 * 60_000, retry: queryRetryPolicy, refetchOnWindowFocus: false },
   },
+});
+// A restart can change the isolation policy without changing the web assets.
+setStreamEntry(import.meta.env.PROD ? build : undefined, meta => {
+  const previous = queryClient.getQueryData<ApiMeta>(['api-meta']);
+  queryClient.setQueryData(['api-meta'], meta);
+  if (previous?.runtime.unsandboxed !== meta.runtime.unsandboxed) {
+    void queryClient.invalidateQueries({ queryKey: ['setup-status'] });
+  }
 });
 // A reload in this tab starts from the views it last showed.
 {
@@ -59,7 +66,7 @@ function WorkbenchEntry() {
   </div>;
   if (!meta.data) return <div className="p-8">{locale === 'zh-CN' ? '正在连接…' : 'Connecting…'}</div>;
   return <Capabilities.Provider value={meta.data.capabilities}>
-    <App />
+    <App unsandboxed={meta.data.runtime.unsandboxed === true} />
   </Capabilities.Provider>;
 }
 

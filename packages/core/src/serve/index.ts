@@ -14,6 +14,7 @@ import {
 } from '@argus/contracts';
 import corePackage from '../../package.json' with { type: 'json' };
 import { rewritePrompt } from '../prompts.js';
+import { unsandboxedReason } from '../agent/sandbox.js';
 import { credentials, saveCredentials } from '../credentials.js';
 import { PROJECT_ID, asker, effortOf, inherited, modelOf, usageHeld, type Project, type Store } from '../store.js';
 import type { Backend, CallAgent } from '../types.js';
@@ -169,6 +170,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       package_version: corePackage.version, pid: process.pid, started_at: STARTED,
       source_root: authenticated ? SOURCE_ROOT : '<redacted>', executable: authenticated ? process.execPath : '<redacted>',
       state_root: authenticated ? store.home : null,
+      ...authenticated && unsandboxedReason && { unsandboxed: true },
     },
     authentication: { required: Boolean(token), authenticated },
   });

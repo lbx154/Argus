@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
 import { promisify } from 'node:util';
-import { agentEnv, launcher, notInstalled, sandboxed } from '../agent/sandbox.js';
+import { agentEnv, launcher, notInstalled, sandboxed, unsandboxedReason } from '../agent/sandbox.js';
 import { BACKENDS } from '../types.js';
 
 const run = promisify(execFile);
@@ -22,7 +22,9 @@ export async function setupStatus() {
   }));
   const sandbox = await sandboxed().then(bubblewrap => ({ bubblewrap, platform: process.platform }),
     (error: Error) => ({ bubblewrap: false, platform: process.platform, detail: error.message }));
-  return { backends, sandbox: { ...sandbox, ...process.platform === 'linux' && { required: true } } };
+  return { backends, sandbox: { ...sandbox, ...unsandboxedReason
+    ? { required: false, unsandboxed: true, detail: unsandboxedReason }
+    : process.platform === 'linux' && { required: true } } };
 }
 
 export function mobileOrigins(host: string, port: number): string[] {

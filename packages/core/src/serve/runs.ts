@@ -5,6 +5,7 @@
 
 import type { UploadedAttachment } from '@argus/contracts';
 import { Flow } from '../flow.js';
+import { UNSANDBOXED_WARNING, unsandboxedReason } from '../agent/sandbox.js';
 import { closeLetterbox } from '../letters.js';
 import { usageHeld, type FlowEvent, type Project, type Question, type Store } from '../store.js';
 import type { AgentRequest, AgentResult, CallAgent } from '../types.js';
@@ -62,7 +63,8 @@ export class Runs {
   private async runStandalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
     const project = this.store.load(id);
     if (usageHeld(project)) throw new Error(project.error ?? 'Check the failed usage write before resuming.');
-    const result = await this.callAgent({ ...request, canRetry: () => !this.closing && !usageHeld(this.store.load(id)) });
+    const result = await this.callAgent({ ...request, ...unsandboxedReason && { instructions: UNSANDBOXED_WARNING },
+      canRetry: () => !this.closing && !usageHeld(this.store.load(id)) });
     if (result.usageWriteFailed) {
       const { callId, threadId, model, usage, ms } = result;
       const error = result.error ?? 'Could not record usage. Check storage before resuming.';

@@ -13,6 +13,28 @@ import type { AgentRequest, Backend } from '../types.js';
 
 const NAMESPACES = ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc'];
 let bwrap: Promise<string[]> | undefined;
+class SandboxProbeError extends Error {
+  constructor(readonly reason: string) { super(`${reason} Linux roles require a working bwrap.`); }
+}
+export const UNSANDBOXED_WARNING = 'WARNING — Argus is running unsandboxed. Argus provides no file or process isolation for roles, including resumed work. Only run trusted projects.';
+/** Set only at CLI startup, before loading projects, packs or saved credentials. */
+export let unsandboxedReason: string | undefined;
+
+export async function startSandbox(allowUnsandboxed: boolean): Promise<string[]> {
+  try { return await checkSandbox(); }
+  catch (error) {
+    if (!(error instanceof SandboxProbeError)) throw error;
+    if (!allowUnsandboxed) throw new Error([
+      error.message,
+      'Install the bubblewrap package and make bwrap available on PATH. For timeouts, check system load and retry.',
+      'Ask your administrator to check unprivileged user namespaces, or use a host or container that supports bubblewrap.',
+      'For trusted work only, --allow-unsandboxed or ARGUS_ALLOW_UNSANDBOXED=1 permits this launch with no file or process isolation for roles.',
+    ].join('\n'));
+    unsandboxedReason = error.reason;
+    return [];
+  }
+}
+
 /** Share one launch probe. Its result lists optional commands missing from the sandbox. */
 export function checkSandbox(): Promise<string[]> {
   if (process.platform !== 'linux') return Promise.resolve([]);
@@ -36,7 +58,7 @@ export function checkSandbox(): Promise<string[]> {
       const missing = stdout.trim().split(/\r?\n/);
       if (!error && missing.pop() === process.version) return resolve(missing);
       const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
-      reject(new Error(`Bubblewrap probe failed (${why}). Linux roles require a working bwrap.`));
+      reject(new SandboxProbeError(`Bubblewrap probe failed (${why}).`));
     });
     // Namespace teardown can keep pipes open long after bwrap exits. Once it exited
     // successfully AND we have the final line, execFile already has the entire report.
@@ -51,7 +73,7 @@ export function checkSandbox(): Promise<string[]> {
     child.once('exit', finish);
     // Do not wait on the pipes of a process stuck in a kernel wait.
     const timer = setTimeout(() => {
-      reject(new Error('Bubblewrap probe timed out after 10 seconds. Linux roles require a working bwrap.'));
+      reject(new SandboxProbeError('Bubblewrap probe timed out after 10 seconds.'));
       child.kill('SIGKILL');
       child.stdout?.destroy();
       child.stderr?.destroy();
@@ -60,8 +82,9 @@ export function checkSandbox(): Promise<string[]> {
   });
 }
 
-/** A failed Linux sandbox never falls back to running a role on the host. */
+/** A failed Linux probe rejects calls unless the operator already accepted that failure at startup. */
 export async function sandboxed(): Promise<boolean> {
+  if (unsandboxedReason) return false;
   await checkSandbox();
   return process.platform === 'linux';
 }
@@ -176,7 +199,9 @@ export function agentEnv(backend: Backend): Record<string, string> {
     if (value === undefined || setInSettings?.has(name)) continue;
     if (signsInWith(name) || !/^(GH_|GITHUB_|GIT_)|^SSH_AUTH_SOCK$|TOKEN|SECRET|KEY/i.test(name)) kept[name] = value;
   }
-  return { ...kept, ...credentials() };
+  const env = { ...kept, ...credentials() };
+  delete env.ARGUS_ALLOW_UNSANDBOXED;
+  return env;
 }
 
 /** Where agents working in `cwd` keep `path`, a file of their home or of Argus's. */

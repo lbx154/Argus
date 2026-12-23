@@ -51,6 +51,14 @@ it('does not promise that an older Linux service refuses unsandboxed calls', asy
   expect(text()).not.toContain('Linux roles cannot start');
 });
 
+it('shows the active unsandboxed exception and its impact instead of a blocked launch', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: false, platform: 'linux', required: false, unsandboxed: true, detail: 'namespace denied' } });
+  expect(text()).toContain('no file or process isolation');
+  expect(text()).toContain('namespace denied');
+  expect(text()).not.toContain('Linux roles cannot start');
+  expect(view!.root.findByProps({ role: 'alert' })).toBeTruthy();
+});
+
 it('encodes the existing token with a reachable host and lets the user choose an interface', async () => {
   await mount();
   const expected = new URL('/?token=existing+token+%26+value', status.mobile_origins[0]);
