@@ -30,7 +30,9 @@ export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSn
       <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.bubblewrap
         ? zh ? 'Bubblewrap：运行探测成功，角色调用使用系统沙箱。' : 'Bubblewrap: launch probe passed; agent calls use OS isolation.'
         : data.sandbox.platform === 'linux'
-          ? zh ? 'Bubblewrap 探测失败，Linux 角色不会启动。' : 'The bubblewrap probe failed. Linux roles cannot start.'
+          ? data.sandbox.required
+            ? zh ? 'Bubblewrap 探测失败，Linux 角色不会启动。' : 'The bubblewrap probe failed. Linux roles cannot start.'
+            : zh ? '未确认隔离。请在启动角色前检查服务端的沙箱设置。' : 'Isolation is unconfirmed. Check the server sandbox settings before starting roles.'
           : zh ? '本系统使用后端自身的权限设置。' : 'This platform uses the backend’s own permissions.'}
         {data.sandbox.detail && <> {data.sandbox.detail}</>}
         {' '}({data.sandbox.platform})</p>

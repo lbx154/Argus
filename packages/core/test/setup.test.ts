@@ -41,7 +41,7 @@ test('Settings probes installed CLI versions and actual sandbox launch only when
   assert.match(status.backends[2]!.detail, /not found on PATH/);
   assert.match(status.backends[3]!.detail, /no output/);
   assert.deepEqual(status.sandbox, { bubblewrap: false, platform: process.platform, ...process.platform === 'linux'
-    ? { detail: 'Bubblewrap probe failed (namespace denied). Linux roles require a working bwrap.' } : {} });
+    ? { required: true, detail: 'Bubblewrap probe failed (namespace denied). Linux roles require a working bwrap.' } : {} });
   const port = Number(new URL(url).port);
   assert.deepEqual(status.mobile_origins, [...new Set(Object.values(networkInterfaces()).flatMap(entries => entries ?? []).filter(entry => !entry.internal && entry.family === 'IPv4').map(entry => `http://${entry.address}:${port}`))]);
   assert.ok(!JSON.stringify(status).includes('test token'));

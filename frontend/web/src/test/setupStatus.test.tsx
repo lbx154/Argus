@@ -15,7 +15,7 @@ const status: Status = {
     { backend: 'claude', installed: false, version: null, detail: 'not found on PATH' },
     { backend: 'pi', installed: true, version: null, detail: 'version probe failed' },
   ],
-  sandbox: { bubblewrap: false, platform: 'linux', detail: 'namespace denied' },
+  sandbox: { bubblewrap: false, platform: 'linux', required: true, detail: 'namespace denied' },
   mobile_origins: ['http://192.168.1.5:23456', 'http://10.1.2.3:23456'],
 };
 async function mount(data = status, open = true) {
@@ -43,6 +43,12 @@ it('shows installation, version failures and the failed sandbox probe as facts',
   expect(text()).toContain('version probe failed');
   expect(text()).toContain('Linux roles cannot start');
   expect(text()).toContain('namespace denied');
+});
+
+it('does not promise that an older Linux service refuses unsandboxed calls', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: false, platform: 'linux' } });
+  expect(text()).toContain('Isolation is unconfirmed');
+  expect(text()).not.toContain('Linux roles cannot start');
 });
 
 it('encodes the existing token with a reachable host and lets the user choose an interface', async () => {

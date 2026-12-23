@@ -22,7 +22,7 @@ export async function setupStatus() {
   }));
   const sandbox = await sandboxed().then(bubblewrap => ({ bubblewrap, platform: process.platform }),
     (error: Error) => ({ bubblewrap: false, platform: process.platform, detail: error.message }));
-  return { backends, sandbox };
+  return { backends, sandbox: { ...sandbox, ...process.platform === 'linux' && { required: true } } };
 }
 
 export function mobileOrigins(host: string, port: number): string[] {
