@@ -1348,6 +1348,9 @@ for (const legacy of [false, true]) test(`${legacy ? 'legacy' : 'named'} paralle
   while (!store.load(id).failures?.length) await new Promise(resolve => setImmediate(resolve));
   const original = rows().find(row => words(row).includes('A process before failure'))!;
   releaseB(); await flow.settled(id);
+  // A waits for an explicit retry. B must not act on it and then leave it for a second delivery.
+  assert.match(requests[5]!.prompt, /Report B/);
+  assert.doesNotMatch(requests[5]!.prompt, /Report A/);
   if (legacy) {
     // Actual Flow output restored to the self/r23 representation before Resume.
     const old = store.load(id);

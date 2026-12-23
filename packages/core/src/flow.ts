@@ -423,8 +423,8 @@ export class Flow {
       // A letter an earlier turn already read is answered by that turn.
       const read = typeof message === 'string' ? undefined : this.readBy.get(message);
       if (read) return read;
-      // The team's letters waiting when the turn begins are read together, and answered once.
-      const also = typeof message === 'string' || !message.input_id ? [] : (project.forManager ?? []).filter((other): other is Exclude<ManagerLetter, string> =>
+      // Batch active deliveries only. A failed letter still in the saved queue waits for Resume.
+      const also = typeof message === 'string' || !message.input_id ? [] : (this.handing.get(project) ?? []).map(entry => entry.letter).filter((other): other is Exclude<ManagerLetter, string> =>
         other !== message && typeof other !== 'string' && Boolean(other.input_id) && !this.readBy.has(other));
       const turn = this.managerTurn(project, message, also);
       for (const other of also) this.readBy.set(other, turn);
