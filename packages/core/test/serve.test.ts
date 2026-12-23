@@ -1102,6 +1102,26 @@ test('a model tried or a draft rewritten counts in what was spent, but not as wh
   assert.deepEqual([after.last_call?.model, after.roles.find(role => role.role === 'manager')?.model], ['fake-model', 'fake-model']);
 });
 
+test('a plan saved before its task events remains visible once per task after restart', async t => {
+  const { store, get, requests } = await setup(t, []);
+  const project = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  project.status = 'stopped';
+  project.tasks = ['t1', 't2', 't3'].map(id => ({ id, title: `Work on ${id}`, objective: id,
+    holder: 'engineer', status: 'open', from: 'planner', note: null }));
+  store.save(project);
+  store.append(project.id, { type: 'task.added', task: project.tasks[0]! });
+  const path = `/api/projects/${project.id}/conversation`;
+  const page = await get<ConversationPage>(path + '?limit=2');
+  assert.deepEqual(page.rows.map(row => [row.item_id, row.state]), [['t2', 'paused'], ['t3', 'paused']]);
+  const earlier = await get<ConversationPage>(path + '?limit=2&before=' + page.before);
+  assert.deepEqual(earlier.rows.map(row => row.item_id), ['t1']);
+  assert.equal(readEvents(store, project.id).length, 1);
+  store.append(project.id, { type: 'task.added', task: project.tasks[1]! });
+  const rows = (await get<ConversationPage>(path)).rows;
+  assert.deepEqual(rows.map(row => row.item_id), ['t1', 't2', 't3']);
+  assert.equal(requests.length, 0);
+});
+
 test('a stale question on a closed legacy task cannot overwrite the closing letter', async t => {
   const { store, post, requests } = await setup(t, []);
   const project = store.create({ workdir: '', request: '', backend: 'codex', model: null });

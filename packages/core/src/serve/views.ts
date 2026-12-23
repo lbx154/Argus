@@ -522,7 +522,14 @@ export function conversationRows(reading: Reading, project: Project, live: Live)
   }
   const rows = [...projected.values()];
   const items = backlog(project);
-  for (const [id, task] of reading.tasks) {
+  const tasks = new Map(reading.tasks);
+  // The plan is saved before its individual events. Give unrecorded tasks
+  // distinct positions for paging, without inventing a timestamp or log entry.
+  for (const [index, task] of project.tasks.entries()) {
+    if (!tasks.has(task.id)) tasks.set(task.id, { title: task.title,
+      line: reading.stateLine + (index + 1) / (project.tasks.length + 1) * 0.5 });
+  }
+  for (const [id, task] of tasks) {
     const item = items.find(item => item.id === id);
     const { role, words } = live.calls.find(call => call.task === id) ?? {};
     // What was last said on it, unless it waits for an answer, and once it has closed, its result.
@@ -530,9 +537,10 @@ export function conversationRows(reading: Reading, project: Project, live: Live)
     const state = item?.status === 'done' ? 'done' : item?.status === 'blocked' ? 'asking'
       : item?.status === 'failed' ? 'failed' : project.status === 'stopped' ? 'paused'
       : item?.status === 'pending' ? 'queued' : live.since !== null ? 'running' : 'paused';
+    const added = reading.map.added.get(id);
     rows.push({ type: 'ui.task', row_id: `task-${id}`, item_id: id, title: titled({ id, title: task.title }), state, role,
       progress: firstLine(words || action?.text || ''), result_paths,
-      ts: reading.map.added.get(id)!, event_id: Math.max(reading.stateLine, reading.map.actions.get(id)?.line ?? 0), order: task.line + 0.2 });
+      ...added === undefined ? {} : { ts: added }, event_id: Math.max(reading.stateLine, reading.map.actions.get(id)?.line ?? 0), order: task.line + 0.2 });
   }
   return rows.sort((a, b) => Number(a.order) - Number(b.order));
 }
