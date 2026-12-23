@@ -1876,6 +1876,40 @@ test('a withdrawal closes its open question and refuses a delayed answer', async
   assert.deepEqual(store.load(id).tasks[0]!.note, { from: 'planner', text: 'Already solved.' });
 });
 
+test('withdrawal while forwarding mail cannot reopen a question or send another letter', async t => {
+  const offered = gate(), deliver = gate(), finish = gate();
+  const { flow, store, id, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: 'Open two tasks.' },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', to: 'operator', letter: 'An obsolete question?',
+      tell: [{ task: 't2', letter: 'First' }, { task: 't2', letter: 'Second' }] },
+    { role: 'engineer', waits: finish.shut, to: 'manager', letter: 'B done.' },
+    { role: 'manager', to: 'planner', letter: 'A is no longer needed.' },
+    { role: 'planner', to: 'engineer', letters: ['Stop A.'], tasks: [{ task: 't1', after: [], withdraw: true }] },
+    report,
+  ]);
+  let forwarded = 0;
+  callAgent.steer = async session => {
+    if (!session.endsWith('/t2.engineer')) return false;
+    forwarded++;
+    offered.open();
+    await deliver.shut;
+    return true;
+  };
+  await flow.say(id, 'Start.');
+  await offered.shut;
+  await flow.say(id, 'Withdraw the first task.');
+  while (store.load(id).tasks[0]!.status !== 'closed') await tick();
+  deliver.open();
+  await tick();
+  finish.open();
+  const done = await flow.settled(id);
+  assert.equal(forwarded, 1);
+  assert.deepEqual(done.questions, []);
+  assert.deepEqual(done.tasks[0]!.note, { from: 'planner', text: 'Stop A.' });
+  assert.equal(done.status, 'idle');
+});
+
 test('a task closed during setup cannot start its backend', async t => {
   const { store, id, requests, callAgent, events } = await setup(t, [toEngineer]);
   const flow = new Flow(store, callAgent, { onEvent: event => {

@@ -519,14 +519,18 @@ export class Flow {
       return taskPrompt(project, task, resumed);
     });
     const handoff = (await (role === 'reviewer' ? this.reviewTurn(task, turn) : turn()))?.handoff;
-    if (!handoff) return;
+    if (!handoff || task.status !== 'open') return;
     const unread = task.unread?.filter(note => !taken.has(note) && !this.steered.has(note)) ?? [];
     if (unread.length) task.unread = unread;
     else delete task.unread;
     const { to } = handoff;
     const letter = read(handoff);
     // Letters to the tasks beside it reach their holders as they work.
-    for (const { task: id, letter: text } of handoff.tell ?? []) if (id !== task.id) await this.taskLetter(project, role, id, text);
+    for (const { task: id, letter: text } of handoff.tell ?? []) if (id !== task.id) {
+      await this.taskLetter(project, role, id, text);
+      // The Planner may have withdrawn this task while another CLI took the letter.
+      if (task.status !== 'open') return;
+    }
     if (handoff.look) this.lookAt(project, task, handoff.look);
     switch (to) {
       case 'engineer': case 'reviewer':
