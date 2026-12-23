@@ -2,6 +2,7 @@
 // A project from the outside, as a person runs one: start `argus`, give it a request through
 // the web cockpit's API as the page does, and wait until the work rests. Prints the Manager's
 // letters to the operator and the project's status from its record.
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -51,8 +52,15 @@ try {
     controller.abort();
     await reading.catch(error => { if (error.name !== 'AbortError') throw error; });
   }
-  const record = join(process.env.ARGUS_HOME || join(homedir(), '.argus'), 'projects', sid, 'project.json');
-  console.log(`status: ${JSON.parse(readFileSync(record, 'utf8')).status}`);
+  const dir = join(process.env.ARGUS_HOME || join(homedir(), '.argus'), 'projects', sid);
+  const letters = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line)).filter(event => event.type === 'handoff');
+  assert.deepEqual(letters.map(({ role, to }) => [role, to]), [
+    ['manager', 'engineer'], ['engineer', 'reviewer'], ['reviewer', 'manager'], ['manager', 'operator'],
+  ]);
+  const project = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
+  assert.equal(project.status, 'idle');
+  console.log(`status: ${project.status}`);
 } finally {
   argus.kill();
 }
