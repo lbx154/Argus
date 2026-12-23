@@ -359,6 +359,43 @@ test('a review returns the work once; the Engineer and the Reviewer each go on i
   assert.match(reviewer?.instructions ?? '', /one Reviewer from its first look to its last review/);
 });
 
+test('an interruption after recording an operator message leaves it queued exactly once on restart', async t => {
+  const { flow, id, store, home, events } = await setup(t, []);
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'message') throw new Error('Interrupted after append');
+  });
+  assert.throws(() => flow.say(id, 'Read the new data', { request_id: 'input-1' }), /Interrupted/);
+  assert.equal(events().filter(e => e.type === 'message').length, 1);
+  const next = agent([report]);
+  const restarted = new Flow(new Store(home), next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.deepEqual(next.requests.map(r => r.prompt), ['## Message\nRead the new data']);
+  assert.deepEqual(done.forManager, []);
+  assert.equal(events().filter(e => e.type === 'message').length, 1);
+});
+
+test('an interruption after recording an answer preserves the answer and wakes its task on restart', async t => {
+  const { flow, id, store, home } = await setup(t, [toEngineer, { role: 'engineer', to: 'operator', letter: 'Which column?' }]);
+  const asked = await say(flow, id, 'Compute a total');
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'message') throw new Error('Interrupted after append');
+  });
+  assert.throws(() => flow.answer(id, asked.questions[0]!, 'The third one.'), /Interrupted/);
+  const saved = store.load(id);
+  assert.equal(saved.status, 'working');
+  assert.deepEqual(saved.questions, []);
+  const next = agent([{ role: 'engineer', to: 'manager', letter: 'Totaled.' }, report]);
+  const restarted = new Flow(new Store(home), next.callAgent);
+  restarted.resume(id);
+  assert.equal((await restarted.settled(id)).status, 'idle');
+  assert.match(next.requests[0]!.prompt, /They answered: The third one\./);
+});
+
 test("the Engineer's question holds up its task until the operator answers", async t => {
   const question = 'Round the totals, or reject the bad rows?';
   const steps: Step[] = [toEngineer, { role: 'engineer', to: 'operator', letter: question }];

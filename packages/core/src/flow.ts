@@ -258,9 +258,11 @@ export class Flow {
     if (!project.request || replaced.some(letter => typeof letter !== 'string' && letter.request_id === project.requestId)) {
       Object.assign(project, { request: text, requestId: request_id });
     }
+    // The request and the work it queues must survive in the same project snapshot.
+    (project.forManager ??= []).push(message);
     this.record(project, { type: 'message', from: 'operator', ...message });
-    if (project.status !== 'stopped') this.retry(project);
-    return this.writeToManager(project, message);
+    if (project.status !== 'stopped') this.retry(project, message);
+    return this.handOver(project, message);
   }
 
   /** The operator's answer to one of the open questions goes to whoever asked it. */
@@ -270,15 +272,16 @@ export class Flow {
     if (at < 0) throw new Error(`${id} has no such open question`);
     const [question] = project.questions.splice(at, 1) as [Question];
     const message: OperatorMessage = { text, ...attachments?.length ? { attachments } : {} };
-    this.record(project, { type: 'message', from: 'operator', ...message, to: question.role, ...question.task ? { task: question.task } : {} });
+    // Removing a question without saving its answer would strand the asker on restart.
+    const note = answered(question.question, operatorText(message));
+    if (question.role === 'planner') project.inbox.push(note);
+    else Object.assign(this.task(project, question.task), { holder: question.role, note: { from: 'operator', text: note } });
     // A stopped project stays stopped: the asker reads the answer when it resumes.
     if (project.status !== 'stopped') {
       this.retry(project);
       this.status(project, 'working');
     }
-    const note = answered(question.question, operatorText(message));
-    if (question.role === 'planner') project.inbox.push(note);
-    else Object.assign(this.task(project, question.task), { holder: question.role, note: { from: 'operator', text: note } });
+    this.record(project, { type: 'message', from: 'operator', ...message, to: question.role, ...question.task ? { task: question.task } : {} });
     this.run(project);
   }
 
@@ -298,7 +301,7 @@ export class Flow {
 
   /** After a failed call the operator writes or resumes: the failed turns go on, and the letters a
    * failed or interrupted Manager turn left unread go to the Manager again. */
-  private retry(project: Project): void {
+  private retry(project: Project, incoming?: OperatorMessage): void {
     // Pending team letters from older records acquire their identity before being called.
     if (project.forManager?.some(letter => typeof letter === 'string')) {
       project.forManager = nameLegacyInputs(this.store, project);
@@ -308,6 +311,7 @@ export class Flow {
     if (project.status === 'failed') this.status(project, 'working');
     const under = (this.handing.get(project) ?? []).map(entry => entry.letter);
     for (const letter of project.forManager ?? []) {
+      if (letter === incoming) continue;
       if (under.includes(letter)) under.splice(under.indexOf(letter), 1);
       else this.handOver(project, letter).catch(error => this.fail(project, 'manager', null, String(error)));
     }
