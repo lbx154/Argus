@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -152,6 +152,19 @@ async function previewEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
   if (process.platform === 'linux') await symlink(launcher('bwrap')[0]!, join(home, 'bwrap'));
   return { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot };
 }
+
+test('the package smoke test refuses to start when its fake backend is missing', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-e2e-missing-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const script = join(home, 'e2e.mjs');
+  await copyFile(new URL('./fixtures/e2e.mjs', import.meta.url), script);
+  const run = spawnSync(process.execPath, [script, 'Test', join(home, 'work'), join(home, 'installed')], {
+    cwd: home, env: { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot }, encoding: 'utf8',
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /fake-codex\.mjs/);
+  await assert.rejects(stat(join(home, 'projects')), { code: 'ENOENT' });
+});
 
 test('stopping the CLI at its first ready message releases the state root', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-ready-'));

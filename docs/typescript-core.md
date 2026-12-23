@@ -505,10 +505,11 @@ the web cockpit, built from `frontend/web`'s source when the package is packed (
 6 MB). No built cockpit is committed: the Python runtime's `frontend/web/dist`, which kept every
 earlier release's files for open tabs (495 MB of a fresh clone), is gone from this line.
 
-`packages/core/scripts/check-pack.sh` checks the milestone: it packs the package, installs it
-with `npm i -g` in a `node:22-slim` container with no Python and no network, starts `argus` and
-runs a project through the web cockpit's API (`test/fixtures/e2e.mjs`, as the page does) from one
-sentence to the Manager's report, with `test/fixtures/fake-codex.mjs` in place of codex.
+`packages/core/scripts/check-pack.sh` packs the package and installs it into a temporary prefix
+with `npm i -g` in a `node:22-slim` container with no Python and no network. It checks the CLI
+version there. The slim image has no bubblewrap, so the host starts that same installation on
+a free port with a private state root. The API test (`test/fixtures/e2e.mjs`) checks all four
+hand-offs through the Manager's report with `test/fixtures/fake-codex.mjs` as the only backend.
 
 ## The desktop app
 
