@@ -1546,6 +1546,30 @@ test("a task's sessions do not follow it out of a deleted worktree: its next tur
   assert.deepEqual(project.moved ?? [], []);
 });
 
+for (const failure of ['thrown', 'unpaid']) test(`a pending letter timer cannot hide or retry a failed turn (${failure})`, async t => {
+  const held = gate();
+  const { store, id, requests, events, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: held.shut, ...failure === 'thrown' ? { throws: 'backend failed' } : { cut: true } },
+    { role: 'manager', to: 'engineer', letter: 'Read A.', tasks: [{ task: 't1', after: [] }] },
+  ]);
+  const flow = new Flow(store, async request => {
+    const result = await callAgent(request);
+    return request.role === 'engineer' ? { ...result, unpaid: true, error: 'payment required' } : result;
+  }, { deliverLettersAfterMs: 60_000 });
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'A');
+  held.open();
+  const failed = await flow.settled(id);
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 1);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, failure === 'thrown' ? 'backend failed' : 'payment required');
+  assert.equal(failed.failures?.[0]?.unpaid, failure === 'unpaid' ? true : undefined);
+  assert.equal(failed.tasks[0]!.unread?.length, 1);
+  assert.ok(!events().some(event => event.type === 'call.end' && event.cut));
+});
+
 test('a turn that finished before its letter timer cancels it instead of interrupting the next turn early', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = gate(), second = gate();

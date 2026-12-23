@@ -633,7 +633,7 @@ export class Flow {
   /** The sessions whose turn is under way, by key (project/task.role). */
   private readonly running = new Set<string>();
   /** A letter timer belongs to the turn it was set for, even when the session continues. */
-  private readonly delivering = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly delivering = new Map<string, { timer: ReturnType<typeof setTimeout>; interrupt?: Promise<boolean> }>();
 
   /** Each project's letters a Manager turn is taking or will take, one entry for each. */
   private readonly handing = new Map<Project, Array<{ letter: ManagerLetter; done: Promise<unknown> }>>();
@@ -741,9 +741,12 @@ export class Flow {
   }
 
   /** A turn that ended on its own must not leave its timer to cut off the next turn or hold the CLI open. */
-  private clearDelivery(session: string): boolean {
-    clearTimeout(this.delivering.get(session));
-    return this.delivering.delete(session);
+  private clearDelivery(session: string): Promise<boolean> | undefined {
+    const delivery = this.delivering.get(session);
+    if (!delivery) return;
+    clearTimeout(delivery.timer);
+    this.delivering.delete(session);
+    return delivery.interrupt;
   }
 
   /** A letter a turn under way could not take: if it is still unread after a while, the turn ends,
@@ -752,13 +755,18 @@ export class Flow {
     const { deliverLettersAfterMs: wait, signal } = this.options;
     if (wait === undefined || this.delivering.has(session)) return;
     const timer = setTimeout(async () => {
-      if (signal?.aborted || !this.running.has(session) || !task.unread?.includes(note) || !await this.callAgent.interrupt?.(session)) {
-        if (this.delivering.get(session) === timer) this.delivering.delete(session);
+      const delivery = this.delivering.get(session);
+      if (delivery?.timer !== timer) return;
+      if (signal?.aborted || !this.running.has(session) || !task.unread?.includes(note) || !this.callAgent.interrupt) {
+        this.delivering.delete(session);
         return;
       }
-      this.record(project, { type: 'letters.delivered', task: task.id, role: task.holder, letters: task.unread.length });
+      const role = task.holder, letters = task.unread.length;
+      delivery.interrupt = this.callAgent.interrupt(session);
+      if (await delivery.interrupt) this.record(project, { type: 'letters.delivered', task: task.id, role, letters });
+      else if (this.delivering.get(session) === delivery) this.delivering.delete(session);
     }, wait);
-    this.delivering.set(session, timer);
+    this.delivering.set(session, { timer });
   }
 
   /** An unread letter goes back to its writer; a Manager's waits until its current turn ends. */
@@ -838,7 +846,7 @@ export class Flow {
       // A task withdrawn while its turn went on is over: nothing of the turn is taken or tried again.
       const waiting = this.clearDelivery(session);
       if (task && task.status !== 'open') return null;
-      if (waiting) return this.call(project, role, task, prompt, turn);
+      if (waiting && await waiting) return this.call(project, role, task, prompt, turn);
       const again = await this.tryAgain(project, role, key, turn, error);
       if (again) return this.call(project, role, task, prompt, again);
       if (!signal?.aborted && !turn.look) this.fail(project, role, task, error);
@@ -867,7 +875,7 @@ export class Flow {
       project.model = model;
     }
     // A turn Argus ended to give it its letters is no failure: its CLI's exit (a SIGTERM) is not recorded as one.
-    const forLetters = !completed && !signal?.aborted && !usageWriteFailed && waiting;
+    const forLetters = !completed && !signal?.aborted && !usageWriteFailed && !unpaid && waiting && await waiting;
     if (usageWriteFailed) {
       // Storage trouble is a project-wide hold. Sending a Manager or retrying the task would incur another call.
       (project.failures ??= []).push({ role, task: task?.id ?? null, error: error!, usageWriteFailed });
