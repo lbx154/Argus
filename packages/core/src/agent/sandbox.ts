@@ -13,12 +13,19 @@ import type { AgentRequest, Backend } from '../types.js';
 
 const NAMESPACES = ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc'];
 let bwrap: Promise<string[]> | undefined;
+let probedLauncher: string | undefined;
 class SandboxProbeError extends Error {
   constructor(readonly reason: string) { super(`${reason} Linux roles require a working bwrap.`); }
 }
 export const UNSANDBOXED_WARNING = 'WARNING — Argus is running unsandboxed. Argus provides no file or process isolation for roles, including resumed work. Only run trusted projects.';
 /** Set only at CLI startup, before loading projects, packs or saved credentials. */
 export let unsandboxedReason: string | undefined;
+
+function bubblewrapPath(): string {
+  const found = which('bwrap');
+  if (!found) throw new SandboxProbeError('Bubblewrap probe failed (bwrap is not installed on PATH).');
+  return real(found);
+}
 
 export async function startSandbox(allowUnsandboxed: boolean): Promise<string[]> {
   try { return await checkSandbox(); }
@@ -41,7 +48,8 @@ export function checkSandbox(): Promise<string[]> {
   return bwrap ??= new Promise<string[]>((resolve, reject) => {
     // Binding / recursively also remounts unrelated host filesystems. Exercise the role's
     // namespaces and Node with system software alone, before opening a project or its login.
-    const child = execFile('bwrap', [
+    const executable = bubblewrapPath();
+    const child = execFile(executable, [
       ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
       ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...runtimeTools(process.env.PATH),
       '--', '/bin/sh', '-ec', `
@@ -56,7 +64,10 @@ export function checkSandbox(): Promise<string[]> {
     ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
       clearTimeout(timer);
       const missing = stdout.trim().split(/\r?\n/);
-      if (!error && missing.pop() === process.version) return resolve(missing);
+      if (!error && missing.pop() === process.version) {
+        probedLauncher = executable;
+        return resolve(missing);
+      }
       const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
       reject(new SandboxProbeError(`Bubblewrap probe failed (${why}).`));
     });
@@ -321,7 +332,8 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
   const ordered = [...new Map(mounts.map(mount => [mount.join('\0'), mount])).values()]
     .sort((a, b) => depth(a[1]) - depth(b[1]) || Number(a[0] !== a[1]) - Number(b[0] !== b[1]));
   return [
-    'bwrap', ...NAMESPACES,
+    // A pack or the team's tools can set the role's PATH. Use the launcher the host checked.
+    probedLauncher ?? bubblewrapPath(), ...NAMESPACES,
     '--proc', '/proc', '--dev-bind', '/dev', '/dev', '--tmpfs', '/dev/shm',
     ...temp ? ['--bind', temp, '/tmp'] : ['--tmpfs', '/tmp'],
     ...ordered.flatMap(([source, target, writable]) => [writable ? '--bind-try' : '--ro-bind-try', source, target]),

@@ -152,6 +152,17 @@ test('the startup probe reports tools missing on the sandbox PATH', { skip: proc
   assert.deepEqual(await checkSandbox(), ['git', 'python3', 'rg', 'g++', 'lean', 'gp', 'SAT solver']);
 });
 
+test('the role uses the probed launcher even if its tools supply a different PATH', { skip: process.platform !== 'linux' }, async () => {
+  await checkSandbox();
+  const env = { PATH: work };
+  const [command, ...args] = confine(['/bin/true'], {
+    backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access: 'read', env, callsDir: '', usageFile: '',
+  });
+  assert.equal(command, fs.realpathSync(join(bin, 'bwrap')));
+  const checked = spawnSync(command!, args, { cwd: work, env, encoding: 'utf8' });
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
 test('a native shell in either role uses the running Node and sees only its project and login', async t => {
   if (!await sandboxed()) return t.skip('requires bubblewrap');
   const state = join(root, 'argus');
