@@ -74,3 +74,16 @@ it('offers no phone QR code for a loopback-only service', async () => {
   expect(view!.root.findAllByType(QRCodeSVG)).toHaveLength(0);
   expect(text()).toContain('launch probe passed');
 });
+
+it('withdraws the previous isolation result while rechecking and after a failed refresh', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: true, platform: 'linux' } });
+  expect(text()).toContain('launch probe passed');
+  let fail!: (error: Error) => void;
+  vi.mocked(api.setup).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { void client!.invalidateQueries({ queryKey: ['setup-status'] }); });
+  await vi.waitFor(() => expect(text()).toContain('Checking…'));
+  expect(text()).not.toContain('launch probe passed');
+  await act(async () => { fail(new Error('Setup is unavailable')); });
+  await vi.waitFor(() => expect(view!.root.findByProps({ role: 'alert' })).toBeTruthy());
+  expect(text()).not.toContain('launch probe passed');
+});

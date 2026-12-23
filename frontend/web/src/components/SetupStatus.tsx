@@ -12,12 +12,14 @@ export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSn
   const zh = locale === 'zh-CN';
   const probe = useQuery({ queryKey: ['setup-status'], queryFn: ({ signal }) => api.setup(signal), enabled: open, retry: false });
   const [selected, setSelected] = useState('');
-  const data = probe.data;
+  // A reconnect can change the server's isolation policy while the last result is still cached.
+  const checking = probe.isPending || probe.fetchStatus !== 'idle';
+  const data = checking || probe.isError ? undefined : probe.data;
   const origin = data?.mobile_origins.includes(selected) ? selected : data?.mobile_origins[0];
   const url = origin ? mobilePairingUrl(origin) : '';
   return <section className="settings-section mt-4" data-setup-status>
     <h3 className="mb-3 text-sm font-semibold">{zh ? '后端与沙箱' : 'Backends and sandbox'}</h3>
-    {probe.isPending && <p className="text-xs text-ink-faint">{zh ? '正在探测…' : 'Checking…'}</p>}
+    {checking && <p className="text-xs text-ink-faint">{zh ? '正在探测…' : 'Checking…'}</p>}
     {probe.isError && <p role="alert" className="text-xs text-err">{requestFailureText(probe.error, t).text}</p>}
     {data && <>
       <dl className="grid gap-3 sm:grid-cols-2">
