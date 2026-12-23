@@ -118,6 +118,26 @@ test('damaged usage keeps known charges as a lower bound without inventing calls
   assert.equal(fs.readFileSync(file, 'utf8'), torn + known);
 });
 
+test('invalid numeric fields cannot break every project listing or erase the other known amounts', t => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'argus-usage-numbers-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const project = store.create({ workdir: home, request: '', backend: 'codex', model: null });
+  const file = join(store.dir(project.id), 'usage.jsonl');
+  const live = { since: null, calls: [], requests: [] };
+  fs.writeFileSync(file, '{"cost_usd":0.25,"tokens":{"input_tokens":7}}\n');
+  assert.equal(projectRow(store, project, live).spend_status, 'priced');
+  const damage = '{"cost_usd":0.5,"tokens":{"input_tokens":"bad","output_tokens":3}}\n'
+    + '{"cost_usd":-1}\n{"cost_usd":1e999}\n{"cost_usd":"wrong"}\n';
+  fs.appendFileSync(file, damage);
+  const row = projectRow(store, project, live);
+  assert.deepEqual([row.spend_status, row.spend_usd], ['partial', 0.75]);
+  fs.appendFileSync(file, '{"cost_usd":0.125}\n');
+  const summary = snapshot(store, project, live).usage_summary!;
+  assert.deepEqual([summary.call_count, summary.partial_calls, summary.cost_usd, summary.input_tokens, summary.output_tokens], [6, 4, 0.875, 7, 3]);
+  assert.ok(fs.readFileSync(file, 'utf8').includes(damage));
+});
+
 test('unpriced-only usage keeps the unknown cost and zero-cost calls remain priced', t => {
   const home = fs.mkdtempSync(join(tmpdir(), 'argus-unpriced-reading-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
