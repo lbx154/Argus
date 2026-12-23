@@ -43,9 +43,22 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   let last: Record<string, unknown> | null = null;
   /** The session's context at its last tool call, as copilot measures it: past the project's limit, the next turn starts afresh. */
   let context: number | undefined;
+  // Copilot can truncate a file before writing its replacement. Count overlapping edits, including a subagent's.
+  const edits = new Set<string>();
+  let editing: Promise<void> | undefined;
+  let written: () => void;
   const consume = (event: Record<string, unknown>): (Step | null)[] => {
-    if (event.agentId !== undefined) return []; // a subagent's
     const data = isJsonObject(event.data) ? event.data : {};
+    if (typeof data.toolCallId === 'string') {
+      if (event.type === 'tool.execution_start' && ['apply_patch', 'edit', 'create'].includes(String(data.toolName))) {
+        edits.add(data.toolCallId);
+        editing ??= new Promise<void>(resolve => { written = resolve; });
+      } else if (event.type === 'tool.execution_complete' && edits.delete(data.toolCallId) && !edits.size) {
+        written();
+        editing = undefined;
+      }
+    }
+    if (event.agentId !== undefined) return []; // a subagent's
     // A new session is named as it starts, so a turn cut off before its result keeps it, and what it spent.
     if (event.type === 'session.start') threadId = typeof data.sessionId === 'string' ? data.sessionId : threadId;
     else if (event.type === 'assistant.message') {
@@ -66,6 +79,7 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   };
   return {
     args,
+    get editing() { return editing; },
     env: {
       // Extensions are an experimental feature, enabled for this run only.
       COPILOT_CLI_ENABLED_FEATURE_FLAGS: [process.env.COPILOT_CLI_ENABLED_FEATURE_FLAGS, 'EXTENSIONS'].filter(Boolean).join(','),

@@ -31,6 +31,8 @@ export interface Conversation {
   turn(cli: Cli, prompt: string, turn: { request: AgentRequest; onStep: (step: Step | null) => void; started: number }): Promise<TurnEnd>;
   /** Puts `text` into the turn under way, which reads it at its next step: false when none is. */
   steer?(cli: Cli, text: string): Promise<boolean>;
+  /** An edit in progress: a letter may interrupt the turn once the backend finishes writing. */
+  readonly editing?: Promise<void> | undefined;
 }
 
 /** How a turn ended; `output` is its final answer, the form as filled in. */
@@ -194,6 +196,10 @@ export const callAgent: CallAgent = Object.assign(async (request: AgentRequest):
   interrupt: async (key: string): Promise<boolean> => {
     const kept = live.get(key);
     if (!kept || kept.cli.gone) return false;
+    while (kept.conversation.editing) {
+      await Promise.race([kept.conversation.editing, kept.cli.ended]);
+      if (live.get(key) !== kept || kept.cli.gone) return false;
+    }
     await end(key);
     return true;
   },

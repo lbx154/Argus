@@ -239,6 +239,16 @@ if (cli === 'codex') {
       type: 'session.usage_record', ...by, timestamp: new Date().toISOString(), data: { usage } })}\n`).join(''));
   };
   if (cli === 'copilot') spend();
+  if (cli === 'copilot' && scenario.patch) {
+    emit({ type: 'tool.execution_start', data: { toolName: 'apply_patch', toolCallId: 'patch' } });
+    writeFileSync(scenario.patch, '');
+    emit({ type: 'assistant.message', data: { content: 'Writing the file.' } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    writeFileSync(scenario.patch, 'revised');
+    emit({ type: 'tool.execution_complete', data: { toolCallId: 'patch', success: true } });
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
+  }
   leave(scenario);
   if (scenario.hang) setInterval(() => {}, 1000);
   else {

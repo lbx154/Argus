@@ -278,6 +278,21 @@ test('copilot and pi: a role that only reads may run a check under bubblewrap, a
   }
 });
 
+test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {
+  const session = 'p-edit/t1.engineer';
+  t.after(() => callAgent.close!(session));
+  const file = join(work, 'calculation.py');
+  writeFileSync(file, 'original');
+  let stopped: Promise<boolean> | undefined;
+  const result = await call('copilot', { patch: file }, { session, onStep: step => {
+    if (step.text === 'Writing the file.') stopped = callAgent.interrupt!(session);
+  } });
+  assert.equal(await stopped, true);
+  assert.equal(result.completed, false);
+  assert.equal(readFileSync(file, 'utf8'), 'revised');
+  assert.match(readFileSync(join(root, 'argus', 'calls', `${result.callId}.jsonl`), 'utf8'), /tool\.execution_complete/);
+});
+
 test('copilot: a session still held is retried even when stderr follows the failed result', { timeout: 30_000 }, async () => {
   const result = await call('copilot', { output: handoff }, { resume: 'busy' });
   assert.deepEqual([result.completed, result.threadId, result.handoff?.to, result.usage?.cost_usd], [true, 'busy', 'reviewer', 0.05]);
