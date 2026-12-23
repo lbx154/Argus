@@ -15,7 +15,7 @@ const status: Status = {
     { backend: 'claude', installed: false, version: null, detail: 'not found on PATH' },
     { backend: 'pi', installed: true, version: null, detail: 'version probe failed' },
   ],
-  sandbox: { bubblewrap: false, platform: 'linux' },
+  sandbox: { bubblewrap: false, platform: 'linux', detail: 'namespace denied' },
   mobile_origins: ['http://192.168.1.5:23456', 'http://10.1.2.3:23456'],
 };
 async function mount(data = status, open = true) {
@@ -41,7 +41,8 @@ it('shows installation, version failures and the failed sandbox probe as facts',
   expect(text()).toContain('Not installed');
   expect(text()).toContain('codex 1.2.3');
   expect(text()).toContain('version probe failed');
-  expect(text()).toContain('OS isolation is not confirmed');
+  expect(text()).toContain('Linux roles cannot start');
+  expect(text()).toContain('namespace denied');
 });
 
 it('encodes the existing token with a reachable host and lets the user choose an interface', async () => {

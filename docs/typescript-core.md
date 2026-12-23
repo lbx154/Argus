@@ -445,7 +445,10 @@ selected in task letters, including results awaiting review; card results wait f
 closure and the Manager's primary selection. The page uses the detail's paths for the file viewer and the first result image,
 and displays the original letters without inferring a verdict from their text.
 
-Sandbox: on Linux with a working `bwrap`, the CLI runs under bubblewrap: system directories
+Linux requires `bwrap`. A single asynchronous probe runs the same Node executable under the
+role's namespaces, with a ten-second deadline. A failed probe prevents startup and role
+launches. In the sandbox `/run/argus/bin/node` is a read-only bind of that executable and
+its directory comes first on PATH. The CLI runs under bubblewrap with system directories
 read-only, the workdir and the task's write directories writable for the Engineer (the Manager, Planner and
 Reviewer read it only), a private home per workdir
 with the CLI's login file passed through, and the CLI's login environment plus the operator's

@@ -84,11 +84,11 @@ store's rules and records the request in `$ARGUS_HOME/contributions/<name>.json`
 (argus-hosting) opens one to `Argus-AiTeam/argus-verticals` from it and writes back the pull request's `url` or an `error`;
 the pack joins the store once the maintainers merge it.
 
-**Sandbox.** On Linux with bubblewrap (`bwrap`), every backend call runs in a sandbox:
-system directories read-only, the project directory writable (read-only for the Planner
-and the Reviewer), and a private home into which only the CLI's login and settings are brought. Without
-bubblewrap (macOS, Windows), Argus uses the CLI's own sandbox or permission settings where
-it has them.
+**Sandbox.** Linux requires working bubblewrap (`bwrap`). Before opening projects, Argus
+checks that Node starts in the sandbox and reports an error if the check fails or times out
+after ten seconds. System directories are read-only. Only the Engineer can edit project
+files. Each workspace has a private home with the selected CLI's login and settings.
+On macOS and Windows, Argus uses the backend's own sandbox or permission settings where available.
 
 **Backends:** `OpenAI Codex CLI` · `Claude Code` · `GitHub Copilot CLI` · `Pi`
 

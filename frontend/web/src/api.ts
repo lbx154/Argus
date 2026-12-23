@@ -114,7 +114,7 @@ export interface ConfigSnapshot {
 }
 export interface SetupStatus {
   backends: { backend: string; installed: boolean; version: string | null; detail: string }[];
-  sandbox: { bubblewrap: boolean; platform: string };
+  sandbox: { bubblewrap: boolean; platform: string; detail?: string };
   mobile_origins: string[];
 }
 /** One model the backend offers: whether it is the backend's default, and its price. */

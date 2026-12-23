@@ -80,7 +80,7 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
     void kept.cli.ended.then(forget);
     request.signal?.addEventListener('abort', () => { forget(); void closeLive(kept); }, { once: true });
   } else await end(key);
-  const confined = sandboxed();
+  const confined = await sandboxed();
   const temps = request.role === 'reviewer' ? privatePath('/tmp', request.cwd) : undefined;
   if (temps) mkdirSync(temps, { recursive: true, mode: 0o700 });
   const tempRoot = temps ? mkdtempSync(join(temps, 'review-')) : undefined;

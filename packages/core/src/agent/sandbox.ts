@@ -2,7 +2,7 @@
 // its call is given, system software, the CLI itself, and a private home per workdir into which
 // only the CLI's login and settings are brought. The operator may register more environment values.
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -11,11 +11,33 @@ import { credentials } from '../credentials.js';
 import type { AgentRequest, Backend } from '../types.js';
 
 
-let bwrap: boolean | undefined;
-/** Bubblewrap that starts here: a host may refuse it the user namespace it needs. Probed once. */
-export function sandboxed(): boolean {
-  bwrap ??= process.platform === 'linux' && spawnSync('bwrap', ['--ro-bind', '/', '/', 'true'], { stdio: 'ignore' }).status === 0;
-  return bwrap;
+const NAMESPACES = ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc'];
+let bwrap: Promise<boolean> | undefined;
+/** Share one launch probe. A failed Linux sandbox never falls back to running a role on the host. */
+export function sandboxed(): Promise<boolean> {
+  if (process.platform !== 'linux') return Promise.resolve(false);
+  return bwrap ??= new Promise<boolean>((resolve, reject) => {
+    // Binding / recursively also remounts unrelated host filesystems. Exercise the role's
+    // namespaces and Node with system software alone, before opening a project or its login.
+    const child = execFile('bwrap', [
+      ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+      ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...nodeRuntime(process.env.PATH),
+      '--', '/run/argus/bin/node', '--version',
+    ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
+      clearTimeout(timer);
+      if (!error && stdout.trim() === process.version) return resolve(true);
+      const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
+      reject(new Error(`Bubblewrap probe failed (${why}). Linux roles require a working bwrap.`));
+    });
+    // Do not wait on the pipes of a process stuck in a kernel wait.
+    const timer = setTimeout(() => {
+      reject(new Error('Bubblewrap probe timed out after 10 seconds. Linux roles require a working bwrap.'));
+      child.kill('SIGKILL');
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+    }, 10_000);
+  });
 }
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
@@ -223,7 +245,7 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
   const ordered = [...new Map(mounts.map(mount => [mount.join('\0'), mount])).values()]
     .sort((a, b) => depth(a[1]) - depth(b[1]) || Number(a[0] !== a[1]) - Number(b[0] !== b[1]));
   return [
-    'bwrap', '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc',
+    'bwrap', ...NAMESPACES,
     '--proc', '/proc', '--dev-bind', '/dev', '/dev', '--tmpfs', '/dev/shm',
     ...temp ? ['--bind', temp, '/tmp'] : ['--tmpfs', '/tmp'],
     ...ordered.flatMap(([source, target, writable]) => [writable ? '--bind-try' : '--ro-bind-try', source, target]),

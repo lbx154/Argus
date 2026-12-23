@@ -19,9 +19,9 @@ and keeps the permission boundary; the backend runs the turn.
 |---|---|
 | Node.js 22.12+ | the package's `engines` field; Argus is a Node program |
 | One backend CLI, installed and signed in | every role's turn is a call to it; there is no Argus account |
-| bubblewrap on Linux | each call runs in a sandbox that sees the project directory, system software and the CLI's own login. The host must let unprivileged users create user namespaces: `bwrap --ro-bind / / true` has to succeed |
+| bubblewrap on Linux | The host must allow user namespaces. Argus checks that its Node binary can run under `bwrap` before opening any project. A failed probe or a ten-second timeout stops startup with a diagnostic. |
 
-Without a working `bwrap` (and always on macOS and Windows), Argus uses the CLI's own
+On macOS and Windows, Argus uses the CLI's own
 sandbox or permission settings where it has them: Codex's `workspace-write` (on Windows
 its sandbox that needs no administrator), Claude Code's `acceptEdits`.
 

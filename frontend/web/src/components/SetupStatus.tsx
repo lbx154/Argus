@@ -29,7 +29,10 @@ export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSn
       </dl>
       <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.bubblewrap
         ? zh ? 'Bubblewrap：运行探测成功，角色调用使用系统沙箱。' : 'Bubblewrap: launch probe passed; agent calls use OS isolation.'
-        : zh ? 'Bubblewrap：未启用（未安装、运行探测失败或系统不支持）。角色调用使用后端自身权限设置，不代表系统隔离。' : 'Bubblewrap: inactive (missing, launch probe failed, or unsupported OS). Agent calls use backend permission settings; OS isolation is not confirmed.'}
+        : data.sandbox.platform === 'linux'
+          ? zh ? 'Bubblewrap 探测失败，Linux 角色不会启动。' : 'The bubblewrap probe failed. Linux roles cannot start.'
+          : zh ? '本系统使用后端自身的权限设置。' : 'This platform uses the backend’s own permissions.'}
+        {data.sandbox.detail && <> {data.sandbox.detail}</>}
         {' '}({data.sandbox.platform})</p>
       {url && <div className="mt-5 border-t border-line pt-4" data-mobile-pairing>
         <h3 className="text-sm font-semibold">{zh ? '在手机上打开' : 'Open on your phone'}</h3>

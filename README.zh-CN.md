@@ -75,9 +75,9 @@
 `$ARGUS_HOME/contributions/<name>.json`。Argus 自己不开 PR：托管端（argus-hosting）据此向 `Argus-AiTeam/argus-verticals`
 开 PR，并把 PR 地址（`url`）或失败原因（`error`）写回；维护者审核合并后，它才进入商店。
 
-**沙箱。**在装有 bubblewrap（`bwrap`）的 Linux 上，每次后端调用都在沙箱里运行：系统目录
-只读，项目目录可写（对规划者和审查者只读），家目录是私有的，只带入该 CLI 的登录信息和设置。没有
-bubblewrap 时（macOS、Windows），Argus 使用 CLI 自带的沙箱或权限设置（如果它有的话）。
+**沙箱。**Linux 需要可运行的 bubblewrap（`bwrap`）。打开项目前，Argus 先检查沙箱能否启动
+Node，失败或超过十秒则报错退出。系统目录只读，项目文件只有工程师可以改写。每个工作区使用
+私有家目录，只带入所选 CLI 的登录信息和设置。macOS 和 Windows 使用后端自带的沙箱或权限设置（如果有）。
 
 **后端：** `OpenAI Codex CLI` · `Claude Code` · `GitHub Copilot CLI` · `Pi`
 

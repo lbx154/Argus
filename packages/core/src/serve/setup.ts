@@ -20,7 +20,9 @@ export async function setupStatus() {
       return { backend, installed: true, version: null, detail: (error as Error).message };
     }
   }));
-  return { backends, sandbox: { bubblewrap: sandboxed(), platform: process.platform } };
+  const sandbox = await sandboxed().then(bubblewrap => ({ bubblewrap, platform: process.platform }),
+    (error: Error) => ({ bubblewrap: false, platform: process.platform, detail: error.message }));
+  return { backends, sandbox };
 }
 
 export function mobileOrigins(host: string, port: number): string[] {
