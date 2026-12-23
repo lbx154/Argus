@@ -43,7 +43,8 @@ test('a worktree stays as long as its task keeps it; Argus forgets it once the t
   assert.doesNotMatch(spawnSync('git', ['worktree', 'list'], { cwd: dir, encoding: 'utf8' }).stdout, /t2/);
 });
 
-test('under bubblewrap a task deletes its own worktree, as it works in it', { skip: !sandboxed() && 'requires bubblewrap' }, t => {
+test('under bubblewrap a task deletes its own worktree, as it works in it', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const dir = repo(t);
   const wt = makeWorktree(dir, 't2');
   const argv = confine(['git', 'worktree', 'remove', '--force', wt.dir], {
@@ -55,7 +56,8 @@ test('under bubblewrap a task deletes its own worktree, as it works in it', { sk
   assert.equal(forgetWorktree(dir, wt.dir), true);
 });
 
-test('under bubblewrap sibling open worktrees stay read-only while the task writes the workspace and removes its own', { skip: !sandboxed() && 'requires bubblewrap' }, t => {
+test('under bubblewrap sibling open worktrees stay read-only while the task writes the workspace and removes its own', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const dir = repo(t);
   const wt2 = makeWorktree(dir, 't2');
   const wt3 = makeWorktree(dir, 't3');

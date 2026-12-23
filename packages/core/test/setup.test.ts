@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.js';
+import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { serve } from '../src/serve/index.js';
 import { mobileOrigins } from '../src/serve/setup.js';
 
@@ -12,15 +13,13 @@ test('Settings probes installed CLI versions and actual sandbox launch only when
   t.after(() => rm(home, { recursive: true, force: true }));
   const bin = join(home, 'bin');
   await mkdir(bin);
-  const path = process.env.PATH;
-  t.after(() => { process.env.PATH = path; });
   const probes = join(home, 'probes');
   for (const [name, output] of [['codex', 'echo "codex 1.2.3"'], ['claude', 'echo "version failed" >&2; exit 1'], ['pi', 'exit 0'], ['bwrap', 'exit 1']]) {
     const file = join(bin, name!);
     await writeFile(file, `#!/bin/sh\necho '${name}' >> '${probes}'\n${output}\n`);
     await chmod(file, 0o755);
   }
-  process.env.PATH = bin;
+  cliEnvironment(home, bin);
   const store = new Store(home);
   const served = await serve({ store, callAgent: async () => { throw new Error('No agent call expected'); }, backend: 'claude', model: 'first-model', port: 0, host: '0.0.0.0', token: 'test token', web: home });
   t.after(() => served.close());

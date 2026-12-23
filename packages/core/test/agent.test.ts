@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { schemaErrors } from '@argus/contracts';
@@ -12,7 +12,8 @@ import { quoteTokenUsage } from '@argus/runtime';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { copilot } from '../src/agent/copilot.js';
 import { pi } from '../src/agent/pi.js';
-import { agentEnv, confine, privatePath, sandboxed } from '../src/agent/sandbox.js';
+import { agentEnv, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
+import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { writing } from '../src/agent/steps.js';
 import { BACKENDS, callAgent, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
 
@@ -29,11 +30,16 @@ for (const name of BACKENDS) {
   if (process.platform === 'win32') copyFileSync(fixture('fake-agent.cmd'), join(bin, `${name}.cmd`));
   else symlinkSync(join(bin, 'fake-agent.mjs'), join(bin, name));
 }
-Object.assign(process.env, {
-  HOME: home, USERPROFILE: home, ARGUS_HOME: join(root, 'argus'), PATH: `${bin}${delimiter}${process.env.PATH}`,
-  GH_TOKEN: 'push', MY_SECRET: 'secret', ANTHROPIC_API_KEY: 'login', COPILOT_GITHUB_TOKEN: 'login',
-});
-for (const name of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'PI_CODING_AGENT_DIR']) delete process.env[name];
+if (process.platform !== 'win32') {
+  symlinkSync(process.execPath, join(bin, 'node'));
+  for (const name of ['bwrap', 'true', 'ps']) {
+    const path = launcher(name)[0]!;
+    if (isAbsolute(path)) symlinkSync(path, join(bin, name));
+  }
+}
+cliEnvironment(home, bin, join(root, 'argus'));
+Object.assign(process.env, { GH_TOKEN: 'push', MY_SECRET: 'secret', ANTHROPIC_API_KEY: 'login', COPILOT_GITHUB_TOKEN: 'login' });
+// Register every case synchronously. Yielding at module scope can run this hook before later cases are registered.
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const usageFile = join(root, 'argus', 'usage.jsonl');
@@ -41,11 +47,14 @@ const usageFile = join(root, 'argus', 'usage.jsonl');
 const formed = (form: string, output: unknown): unknown => output && typeof output === 'object' && !Array.isArray(output) && 'to' in output
   ? { ...output, ...(form === 'engineer' || form === 'review') && !('tell' in output) ? { tell: [] } : {},
       ...form === 'engineer' && !('look' in output) ? { look: '' } : {} } : output;
-const call = (backend: Backend, scenario: object, more: Partial<AgentRequest> = {}) => callAgent({
-  backend, role: 'engineer', form: 'engineer', cwd: work, access: 'write',
-  prompt: JSON.stringify({ ...scenario, ...'output' in scenario ? { output: formed(more.form ?? 'engineer', (scenario as { output: unknown }).output) } : {} }),
-  callsDir: join(root, 'argus', 'calls'), usageFile, ...more,
-});
+const call = async (backend: Backend, scenario: object, more: Partial<AgentRequest> = {}) => {
+  assert.ok(existsSync(join(bin, process.platform === 'win32' ? `${backend}.cmd` : backend)), `Missing test CLI: ${backend}`);
+  return callAgent({
+    backend, role: 'engineer', form: 'engineer', cwd: work, access: 'write',
+    prompt: JSON.stringify({ ...scenario, ...'output' in scenario ? { output: formed(more.form ?? 'engineer', (scenario as { output: unknown }).output) } : {} }),
+    callsDir: join(root, 'argus', 'calls'), usageFile, ...more,
+  });
+};
 const seen = (backend: Backend) => JSON.parse(readFileSync(join(work, `seen-${backend}.json`), 'utf8')) as {
   schema: { required: string[]; properties: Record<string, { type?: unknown; enum?: unknown[] }> }; env: string[]; ends?: boolean; instructions?: string; run: string; model?: string;
   steered?: string;
@@ -137,7 +146,8 @@ test('under bubblewrap a native CLI can run skills with Argus’s Node in a priv
   assert.ok(!argv.includes(join(home, '.nvm')));
 });
 
-test('a native shell in either role uses the running Node and sees only its project and login', { skip: !sandboxed() && 'requires bubblewrap' }, () => {
+test('a native shell in either role uses the running Node and sees only its project and login', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const state = join(root, 'argus');
   const own = join(state, 'projects', 'own');
   const other = join(state, 'projects', 'other');
@@ -154,12 +164,12 @@ test('a native shell in either role uses the running Node and sees only its proj
       test -r "$HOME/.copilot/config.json" && test -r "$ARGUS_HOME/projects/own/record" || exit 11
       test ! -e "$HOME/unrelated-login" && test ! -e "$ARGUS_HOME/web-token" || exit 12
       test ! -e "$ARGUS_HOME/projects/other" && test -z "$GH_TOKEN$MY_SECRET" || exit 13
-      test "$(cat source)" = test && test -n "$COPILOT_GITHUB_TOKEN" || exit 14
+      test "$(/bin/cat source)" = test && test -n "$COPILOT_GITHUB_TOKEN" || exit 14
       if (echo bad > "$ARGUS_HOME/projects/own/record") 2>/dev/null; then exit 15; fi
       if [ "$1" = read ]; then
-        if (echo bad > source) 2>/dev/null || touch created 2>/dev/null || touch "$ARGUS_HOME/skills/new" 2>/dev/null; then exit 16; fi
+        if (echo bad > source) 2>/dev/null || /usr/bin/touch created 2>/dev/null || /usr/bin/touch "$ARGUS_HOME/skills/new" 2>/dev/null; then exit 16; fi
       else
-        touch created "$ARGUS_HOME/skills/new"
+        /usr/bin/touch created "$ARGUS_HOME/skills/new"
       fi
       echo ok > /tmp/check
     `, 'test', access], {
@@ -549,6 +559,18 @@ test('stopping a turn ends what it started, however it was detached', { skip: un
   assert.deepEqual(jobs(), ['started\n', 'started\n']);
 });
 
+test('losing the fixture directory fails before any backend can start', async () => {
+  const moved = join(root, 'unavailable');
+  renameSync(bin, moved);
+  try {
+    for (const backend of BACKENDS) {
+      await assert.rejects(call(backend, { output: handoff }), new RegExp(`Missing test CLI: ${backend}`));
+    }
+  } finally {
+    renameSync(moved, bin);
+  }
+});
+
 test('a CLI not on PATH says how to install it', async () => {
   // Nothing on PATH, so no CLI installed on this machine can answer either.
   const path = process.env.PATH;
@@ -564,7 +586,8 @@ test('a CLI not on PATH says how to install it', async () => {
   }
 });
 
-test('an Engineer whose workdir holds Argus home writes the workdir, not the record it is given to read', { skip: !sandboxed() && 'requires bubblewrap' }, async () => {
+test('an Engineer whose workdir holds Argus home writes the workdir, not the record it is given to read', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   // The test's root holds ARGUS_HOME; the project's record is given to read, as every turn's is.
   const record = join(root, 'argus', 'projects', 'p-held');
   mkdirSync(record, { recursive: true });
@@ -576,7 +599,8 @@ test('an Engineer whose workdir holds Argus home writes the workdir, not the rec
   assert.equal(readFileSync(kept, 'utf8'), 'record');
 });
 
-test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, with its task', { skip: !sandboxed() && 'requires bubblewrap' }, async () => {
+test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, with its task', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const { readdirSync } = await import('node:fs');
   const temps = privatePath('/tmp', work);
   const result = await call('codex', { tempProbe: true, output: { to: 'manager', letter: 'probe', open: [] } },
@@ -595,7 +619,8 @@ test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, 
   assert.deepEqual(readdirSync(temps).filter(name => name.startsWith('review-')), []);
 });
 
-test('parallel reviewers and an already running Engineer cannot read or overwrite another review’s private /tmp', { skip: !sandboxed() && 'requires bubblewrap', timeout: 30_000 }, async t => {
+test('parallel reviewers and an already running Engineer cannot read or overwrite another review’s private /tmp', { timeout: 30_000 }, async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const { existsSync, readdirSync } = await import('node:fs');
   const engineerSession = 'p-isolation/t1.engineer';
   t.after(() => callAgent.close!('p-isolation/'));
