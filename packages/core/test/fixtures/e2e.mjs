@@ -84,6 +84,10 @@ try {
   assert.deepEqual(letters.map(({ role, to }) => [role, to]), [
     ['manager', 'engineer'], ['engineer', 'reviewer'], ['reviewer', 'manager'], ['manager', 'operator'],
   ]);
+  if (request === 'Write hello.txt that says hello') {
+    assert.equal(readFileSync(join(workdir, 'hello.txt'), 'utf8'), 'hello\n');
+    assert.equal(letters[2].letter, 'Verified hello.txt.');
+  }
   const project = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
   assert.equal(project.status, 'idle');
   console.log(`status: ${project.status}`);
