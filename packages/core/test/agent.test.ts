@@ -278,6 +278,11 @@ test('copilot and pi: a role that only reads may run a check under bubblewrap, a
   }
 });
 
+test('copilot: a session still held is retried even when stderr follows the failed result', { timeout: 30_000 }, async () => {
+  const result = await call('copilot', { output: handoff }, { resume: 'busy' });
+  assert.deepEqual([result.completed, result.threadId, result.handoff?.to, result.usage?.cost_usd], [true, 'busy', 'reviewer', 0.05]);
+});
+
 test('copilot: a first turn cut off keeps its session and what it spent', { timeout: 30_000 }, async () => {
   const server = createServer().listen(0, '127.0.0.1').unref();
   await once(server, 'listening');

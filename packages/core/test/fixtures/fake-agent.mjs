@@ -9,7 +9,7 @@
 // (in its own place for them, or above the scenario), and which run of the CLI it was.
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -215,6 +215,14 @@ if (cli === 'codex') {
   const resumed = cli === 'copilot' ? args.find(arg => arg.startsWith('--resume='))?.slice(9) : args.includes('--session') && option('--session');
   if (resumed === 'gone') {
     process.stderr.write(cli === 'copilot' ? `Error: No session, task, or name matched 'gone'.\n` : `Cannot open session gone\n`);
+    process.exit(1);
+  }
+  if (cli === 'copilot' && resumed === 'busy' && !existsSync('released')) {
+    // Separate pipes: the failed result can arrive before the diagnostic that explains it.
+    writeFileSync('released', '');
+    emit({ type: 'result', sessionId: resumed, exitCode: 1 });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await new Promise(resolve => process.stderr.write('Session ownership handshake is already held\n', resolve));
     process.exit(1);
   }
   const thread = resumed || randomUUID();

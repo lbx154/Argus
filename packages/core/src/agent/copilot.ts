@@ -75,7 +75,9 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
     async turn(cli, prompt, { onStep, started }) {
       await cli.once(prompt, event => {
         for (const step of consume(event)) onStep(step);
-        return event.type === 'result';
+        // A failed result can arrive before stderr explains it (in particular a session still held).
+        // Let that CLI exit so closing it here cannot cut off the diagnostic and its retry.
+        return event.type === 'result' && (completed || error !== null);
       });
       if (/No session, task, or name matched\b/.test(cli.stderr.join('\n'))) threadId = null;
       const requests = Array.isArray(last?.toolRequests) ? last.toolRequests.filter(isJsonObject) : [];
