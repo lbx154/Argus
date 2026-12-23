@@ -35,6 +35,19 @@ function timers() {
 }
 
 describe('conversation cache across reloads', () => {
+  it('does not restore the previous launch’s sandbox setting', () => {
+    const { storage } = memoryStorage();
+    const clock = timers();
+    const client = new QueryClient();
+    const stop = persistQueryCache(client, () => storage, version, clock.target);
+    client.setQueryData(['api-meta'], { runtime: { unsandboxed: true } }, { updatedAt: 1000 });
+    clock.run();
+    stop();
+    const next = new QueryClient();
+    restoreQueryCache(next, () => storage, version, 2000);
+    expect(next.getQueryData(['api-meta'])).toBeUndefined();
+  });
+
   it('restores the last project views as stale data, so they show at once and refresh in the background', () => {
     const { storage, values } = memoryStorage();
     const clock = timers();

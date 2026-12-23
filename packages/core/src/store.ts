@@ -59,6 +59,8 @@ export interface Failure {
   error: string;
   /** The model service wants paying before it serves another turn: resuming waits for that. */
   unpaid?: true;
+  /** Only the operator can resume after a failed accounting write. */
+  usageWriteFailed?: true;
 }
 
 export interface OperatorMessage { text: string; request_id?: string; attachments?: UploadedAttachment[] }
@@ -131,6 +133,9 @@ export interface Project {
   onRest?: string;
 }
 
+/** An accounting failure needs the operator's attention before any automatic wake or retry. */
+export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed);
+
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }
 
@@ -140,8 +145,11 @@ export type FlowEvent =
   /** Manager turns name their input. Planner turns count the inbox prefix they actually read;
    * form corrections retain that count, even when more letters arrive meanwhile. */
   | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number }
+  /** A standalone request's receipt must never end a live Manager call. */
+  | { type: 'usage.failed'; purpose: 'rewrite' | 'probe'; callId: string; threadId: string | null; error: string; model: string | null; usage: Usage | null; ms: number }
   | { type: 'call.end'; role: Role; task?: string; callId: string; threadId: string | null; completed: boolean;
       error: string | null; model: string | null; usage: Usage | null; ms: number;
+      usageWriteFailed?: true;
       /** Argus ended the turn to hand it the letters it was sent; it goes on at once, in its session. Not a failure. */
       cut?: 'letters' }
   /** A delivered result's files (`open`), each as it was then (`snapshots`). */
@@ -228,9 +236,7 @@ export class Store {
   }
 
   append(id: string, event: FlowEvent): void {
-    const path = join(this.dir(id), 'events.jsonl');
-    // A line cut short (a crash, a full disk) is ended first, so it alone is lost, not the line after it.
-    appendFileSync(path, `${endsLine(path) ? '' : '\n'}${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`);
+    appendRecords(join(this.dir(id), 'events.jsonl'), { ts: new Date().toISOString(), ...event });
   }
 
   list(): Project[] {
@@ -252,10 +258,18 @@ export const modelOf = (project: Pick<Project, 'model' | 'models'>, role: Role):
 /** The reasoning effort of a role's calls: its own where one is set, else the project's. */
 export const effortOf = (project: Pick<Project, 'effort' | 'efforts'>, role: Role): string | undefined => project.efforts?.[role] ?? project.effort;
 
+/** Preserve a torn record after a crash or full disk, and give the next record its own line. */
+export function appendRecords(path: string, ...records: object[]): void {
+  appendFileSync(path, (endsLine(path) ? '' : '\n') + records.map(row => JSON.stringify(row)).join('\n') + '\n');
+}
+
 /** Whether a file is missing, empty, or ends its last line. */
 function endsLine(path: string): boolean {
   let file: number;
-  try { file = openSync(path, 'r'); } catch { return true; }
+  try { file = openSync(path, 'r'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
   try {
     const { size } = fstatSync(file);
     const last = Buffer.alloc(1);

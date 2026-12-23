@@ -9,7 +9,7 @@
 // (in its own place for them, or above the scenario), and which run of the CLI it was.
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -47,12 +47,12 @@ const uuid7 = () => {
 };
 
 /** Starts what a scenario leaves running: jobs, as `nohup … &` and `setsid` start them, each noting
- * in job-<how>.txt when it starts and, `ms` later, when it ends, and holding a connection to `port`
+ * in job-<port>-<how>.txt when it starts and, `ms` later, when it ends, and holding a connection to `port`
  * if there is one; or for `hang`, one that runs as long as its connection to that port is open. */
 function leave(scenario) {
   for (const how of scenario.jobs ? ['nohup', 'setsid'] : []) {
     const { ms, port } = scenario.jobs;
-    const file = JSON.stringify(join(process.cwd(), `job-${how}.txt`));
+    const file = JSON.stringify(join(process.cwd(), `job-${port}-${how}.txt`));
     spawn(process.execPath, ['-e', `const { appendFileSync } = require('node:fs'); appendFileSync(${file}, 'started\\n');
       ${port ? `require('node:net').connect(${port}, '127.0.0.1');` : ''}
       setTimeout(() => { appendFileSync(${file}, 'ended\\n'); process.exit(); }, ${ms});`], { stdio: 'ignore', detached: how === 'setsid' }).unref();
@@ -217,8 +217,38 @@ if (cli === 'codex') {
     process.stderr.write(cli === 'copilot' ? `Error: No session, task, or name matched 'gone'.\n` : `Cannot open session gone\n`);
     process.exit(1);
   }
+  if (cli === 'copilot' && resumed === 'busy' && !existsSync('released')) {
+    // Separate pipes: the failed result can arrive before the diagnostic that explains it.
+    writeFileSync('released', '');
+    emit({ type: 'result', sessionId: resumed, exitCode: 1 });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await new Promise(resolve => process.stderr.write('Session ownership handshake is already held\n', resolve));
+    process.exit(1);
+  }
   const thread = resumed || randomUUID();
   if (cli === 'pi') emit({ type: 'session', version: 3, id: thread, cwd: process.cwd() });
+  // Copilot names a new session as it starts.
+  if (cli === 'copilot' && !resumed) emit({ type: 'session.start', data: { sessionId: thread, producer: 'copilot-agent' } });
+  // The session's event log has a usage record per model request, a subagent's among them, as each ends.
+  const spend = () => {
+    const log = join(process.env.COPILOT_HOME || join(homedir(), '.copilot'), 'session-state', thread);
+    mkdirSync(log, { recursive: true });
+    const usage = { model: 'copilot-test', inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 100, outputTokens: 30,
+      reasoningTokens: 10, copilotUsage: { totalNanoAiu: 2_500_000_000 } };
+    appendFileSync(join(log, 'events.jsonl'), [{}, { agentId: 'sub-1' }].map(by => `${JSON.stringify({
+      type: 'session.usage_record', ...by, timestamp: new Date().toISOString(), data: { usage } })}\n`).join(''));
+  };
+  if (cli === 'copilot') spend();
+  if (cli === 'copilot' && scenario.patch) {
+    emit({ type: 'tool.execution_start', data: { toolName: 'apply_patch', toolCallId: 'patch' } });
+    writeFileSync(scenario.patch, '');
+    emit({ type: 'assistant.message', data: { content: 'Writing the file.' } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    writeFileSync(scenario.patch, 'revised');
+    emit({ type: 'tool.execution_complete', data: { toolCallId: 'patch', success: true } });
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
+  }
   leave(scenario);
   if (scenario.hang) setInterval(() => {}, 1000);
   else {
@@ -227,13 +257,6 @@ if (cli === 'codex') {
     // Copilot and pi call the tool when there is a form and a tool to carry it, and otherwise end in prose.
     const called = typeof output === 'object' && tool ? output : undefined;
     if (cli === 'copilot') {
-      // The session's event log has a usage record per model request, a subagent's among them.
-      const log = join(process.env.COPILOT_HOME || join(homedir(), '.copilot'), 'session-state', thread);
-      mkdirSync(log, { recursive: true });
-      const usage = { model: 'copilot-test', inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 100, outputTokens: 30,
-        reasoningTokens: 10, copilotUsage: { totalNanoAiu: 2_500_000_000 } };
-      appendFileSync(join(log, 'events.jsonl'), [{}, { agentId: 'sub-1' }].map(by => `${JSON.stringify({
-        type: 'session.usage_record', ...by, timestamp: new Date().toISOString(), data: { usage } })}\n`).join(''));
       if (scenario.fail) {
         emit({ type: 'session.error', data: { errorType: 'rate_limit', message: scenario.fail } });
         emit({ type: 'result', sessionId: thread, exitCode: 1 });

@@ -19,11 +19,37 @@ and keeps the permission boundary; the backend runs the turn.
 |---|---|
 | Node.js 22.12+ | the package's `engines` field; Argus is a Node program |
 | One backend CLI, installed and signed in | every role's turn is a call to it; there is no Argus account |
-| bubblewrap on Linux | each call runs in a sandbox that sees the project directory, system software and the CLI's own login. The host must let unprivileged users create user namespaces: `bwrap --ro-bind / / true` has to succeed |
+| bubblewrap on Linux | The host must allow user namespaces. Argus checks that its Node binary can run under `bwrap` before opening any project. By default, a failed probe or a ten-second timeout stops startup with a diagnostic. |
 
-Without a working `bwrap` (and always on macOS and Windows), Argus uses the CLI's own
+### Linux startup and upgrades from 0.4.1
+
+Version 0.4.1 could continue automatically when bubblewrap was unavailable. Version 0.6.0
+stops before opening the state directory. Install the distribution's `bubblewrap` package
+and check that the launching user can find `bwrap` on PATH. If creation of a user namespace
+is denied, ask the administrator to check the host or container policy. A container with
+`bwrap` installed may still deny namespaces. Use a host with working isolation when possible.
+For a timeout, check machine load and retry. The Linux desktop displays the startup error.
+
+Only if you trust **all** projects and installed tools, including work that will resume,
+you can explicitly permit a single launch with `argus --allow-unsandboxed` or
+`ARGUS_ALLOW_UNSANDBOXED=1 argus`. A working sandbox is always used. After a failed probe
+with permission, **Argus provides no file or process isolation for roles**. They may access
+host files and affect other processes as the launching user. Backend restrictions vary.
+Read-only Copilot and Pi roles receive no shell tools in this mode. The terminal, workbench
+and role instructions warn when it is active. Argus does not save the choice. Omit the flag
+and unset the environment variable on the next launch to restore the default.
+There is no desktop settings switch.
+
+On macOS and Windows, Argus uses the CLI's own
 sandbox or permission settings where it has them: Codex's `workspace-write` (on Windows
 its sandbox that needs no administrator), Claude Code's `acceptEdits`.
+
+On Linux, `node` inside the sandbox is the executable that started Argus. For Lean,
+put Elan's proxy or the installed toolchain's `bin` directory on the host PATH. The
+sandbox exposes the installed Elan default (or `ELAN_TOOLCHAIN` selection) read-only,
+limited to Lean, Lake, CaDiCaL and their libraries. It does not run Elan to download
+a toolchain or share the user's Elan settings. A standalone Z3 executable directly
+on PATH is also available read-only. Install project-specific dependencies in the workspace.
 
 | Backend | `--backend` | Install | Sign in |
 |---|---|---|---|

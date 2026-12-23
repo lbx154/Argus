@@ -445,6 +445,38 @@ test('raw downloads sniff an unknown type once and preserve it through ranges an
   }
 });
 
+test('a complete edition missing only its final newline still participates in conflict checks', async t => {
+  const { store, project, call, get } = await setup(t, { 'report.md': 'original' });
+  const url = `/api/projects/${project.id}/editions/artifact`;
+  const rows = ['original', 'last durable edit'].map((content, version) => ({
+    kind: 'artifact', source: 'report.md', version, content, note: '', created: 1,
+  }));
+  const file = join(store.dir(project.id), 'editions.jsonl');
+  const before = rows.map(row => JSON.stringify(row)).join('\n');
+  fs.writeFileSync(file, before);
+  const save = (base_version: number) => call(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'report.md', content: 'new edit', base_version }) });
+  assert.equal((await save(0)).status, 409);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual((await get<{ versions: unknown[] }>(`${url}?source=report.md`)).versions, rows);
+  assert.equal((await save(1)).status, 200);
+  const after = await get<{ versions: typeof rows }>(`${url}?source=report.md`);
+  assert.deepEqual(after.versions.map(row => [row.version, row.content]), [[0, 'original'], [1, 'last durable edit'], [2, 'new edit']]);
+});
+
+test('an interrupted first save preserves the original and a later edit exactly once', async t => {
+  const { store, project, call, get } = await setup(t, { 'report.md': 'original' });
+  const url = `/api/projects/${project.id}/editions/artifact`;
+  const first = { kind: 'artifact', source: 'report.md', version: 0, content: 'original', note: '', created: 1 };
+  fs.appendFileSync(join(store.dir(project.id), 'editions.jsonl'), JSON.stringify(first) + '\n{"version":');
+  const saved = await call(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'report.md', content: 'revised', base_version: 0 }) });
+  assert.equal(saved.status, 200);
+  const { versions } = await get<{ versions: (typeof first)[] }>(`${url}?source=report.md`);
+  assert.deepEqual(versions.map(row => [row.version, row.content]), [[0, 'original'], [1, 'revised']]);
+  assert.deepEqual(versions[0], first);
+});
+
 test("a result's editions are saved beside it, never over it, and a result delivered again shows what changed", async t => {
   const report = '# Sales\n\nNorth 10\n';
   const { store, project, call, get } = await setup(t, { 'report.md': report, 'plot.png': 'PNG\0', 'big.md': 'x'.repeat(512 * 1024 + 1) });
@@ -460,6 +492,8 @@ test("a result's editions are saved beside it, never over it, and a result deliv
     { version: 1, content: '# Sales\n\nNorth 12\n' });
   // A save after a version it never saw is refused.
   assert.equal((await save('artifact', { source: 'report.md', content: 'stale', base_version: 0 })).status, 409);
+  // A preceding interrupted write must not hide an edition the server acknowledges as saved.
+  fs.appendFileSync(join(store.dir(project.id), 'editions.jsonl'), '{"kind":"artifact"');
   assert.equal((await save('artifact', { source: 'report.md', content: '# Sales\n', note: 'shorter', base_version: 1 })).status, 200);
   // The first edition was saved with the file as it was, as version 0, and the file is still as it was.
   const { original, versions } = await editions('artifact', 'report.md');

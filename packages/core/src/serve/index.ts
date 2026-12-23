@@ -14,8 +14,9 @@ import {
 } from '@argus/contracts';
 import corePackage from '../../package.json' with { type: 'json' };
 import { rewritePrompt } from '../prompts.js';
+import { unsandboxedReason } from '../agent/sandbox.js';
 import { credentials, saveCredentials } from '../credentials.js';
-import { PROJECT_ID, asker, effortOf, inherited, modelOf, type Project, type Store } from '../store.js';
+import { PROJECT_ID, asker, effortOf, inherited, modelOf, usageHeld, type Project, type Store } from '../store.js';
 import type { Backend, CallAgent } from '../types.js';
 import { attached, attachedFile, attachments } from './attachments.js';
 import { atDelivery, artifactInfo, artifacts, modelAssets, rawHeaders, sendFile, sendStatic, under } from './files.js';
@@ -127,6 +128,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
     });
   };
   const wake = (id: string, text: string): void => {
+    if (usageHeld(store.load(id))) return;
     void runs.message(id, text, randomUUID(), () => {}).then(frame => {
       if (frame.type === 'error') process.stderr.write(`${id}: the operator's timed message was not answered: ${String(frame.error)}\n`);
     });
@@ -168,6 +170,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       package_version: corePackage.version, pid: process.pid, started_at: STARTED,
       source_root: authenticated ? SOURCE_ROOT : '<redacted>', executable: authenticated ? process.execPath : '<redacted>',
       state_root: authenticated ? store.home : null,
+      ...authenticated && unsandboxedReason && { unsandboxed: true },
     },
     authentication: { required: Boolean(token), authenticated },
   });
@@ -373,7 +376,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       // The rewrite is a Manager's turn: with the Manager's model and effort.
       const [model, effort] = [modelOf(work, 'manager'), effortOf(work, 'manager')];
       const dir = store.dir(sid);
-      const { handoff, error } = await options.callAgent({
+      const { handoff, error } = await runs.standalone(sid, 'rewrite', {
         backend, role: 'manager', form: 'manager', access: 'read', cwd: workdir, prompt: rewritePrompt(original),
         ...(model ? { model } : {}), ...(effort ? { effort } : {}), callsDir: join(dir, 'calls'), usageFile: join(dir, 'usage.jsonl'),
       }).catch((thrown: unknown) => ({ handoff: null, error: thrown instanceof Error ? thrown.message : String(thrown) }));
@@ -511,11 +514,12 @@ export async function serve(options: ServeOptions): Promise<Served> {
     url: `http://${hostPort(host, (server.address() as AddressInfo).port)}`,
     close: async () => {
       daily.close();
+      const closed = new Promise<void>(resolveClose => server.close(() => resolveClose()));
       await runs.stopAll();
       lettersAt(null);
       await sites.close();
       server.closeAllConnections();
-      await new Promise(resolveClose => server.close(resolveClose));
+      await closed;
     },
   };
 }

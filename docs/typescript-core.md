@@ -38,6 +38,13 @@ A project is a directory `$ARGUS_HOME/projects/<id>/` with:
 | `delivered/<version>` | a text file of a delivered result, up to 512 KB, as it was then; a file's last ten copies are kept | written on delivery |
 | `editions.jsonl` | the operator's editions of a text result or of an answer, the first with what it was made from | appended |
 
+An incomplete JSON line is preserved when the next receipt is written. Malformed complete
+usage lines mark the total as partial. If a role cannot write a new usage receipt, the project
+holds automatic work, including timed messages. The session and reported usage remain in
+`call.end` when the state and event journal are writable. A draft or model probe keeps its
+receipt in `usage.failed` outside the Manager's conversation. Inspect storage and the call record
+before resuming. No file-based recovery can guarantee persistence when every write fails.
+
 `project.json` is the only place a fact lives; events record changes and are never folded
 back into state. The work itself stays in the workdir.
 
@@ -445,7 +452,16 @@ selected in task letters, including results awaiting review; card results wait f
 closure and the Manager's primary selection. The page uses the detail's paths for the file viewer and the first result image,
 and displays the original letters without inferring a verdict from their text.
 
-Sandbox: on Linux with a working `bwrap`, the CLI runs under bubblewrap: system directories
+Linux requires `bwrap` by default. A single asynchronous probe runs the same Node executable
+under the role's namespaces, with a ten-second deadline. Before opening state, the CLI reads
+`--allow-unsandboxed` or `ARGUS_ALLOW_UNSANDBOXED=1` from its invocation. Only a failed probe
+can activate that permission. The choice is never loaded from a project, skill, or saved
+credentials. An active exception is reported in the terminal, authenticated runtime metadata,
+Settings and role instructions. It gives roles no Argus file or process isolation.
+The permission variable is removed before starting backend CLIs.
+
+In the sandbox `/run/argus/bin/node` is a read-only bind of that executable and
+its directory comes first on PATH. The CLI runs under bubblewrap with system directories
 read-only, the workdir and the task's write directories writable for the Engineer (the Manager, Planner and
 Reviewer read it only), a private home per workdir
 with the CLI's login file passed through, and the CLI's login environment plus the operator's
@@ -496,10 +512,11 @@ the web cockpit, built from `frontend/web`'s source when the package is packed (
 6 MB). No built cockpit is committed: the Python runtime's `frontend/web/dist`, which kept every
 earlier release's files for open tabs (495 MB of a fresh clone), is gone from this line.
 
-`packages/core/scripts/check-pack.sh` checks the milestone: it packs the package, installs it
-with `npm i -g` in a `node:22-slim` container with no Python and no network, starts `argus` and
-runs a project through the web cockpit's API (`test/fixtures/e2e.mjs`, as the page does) from one
-sentence to the Manager's report, with `test/fixtures/fake-codex.mjs` in place of codex.
+`packages/core/scripts/check-pack.sh` packs the package and installs it into a temporary prefix
+with `npm i -g` in a `node:22-slim` container with no Python and no network. It checks the CLI
+version there. The slim image has no bubblewrap, so the host starts that same installation on
+a free port with a private state root. The API test (`test/fixtures/e2e.mjs`) checks all four
+hand-offs through the Manager's report with `test/fixtures/fake-codex.mjs` as the only backend.
 
 ## The desktop app
 

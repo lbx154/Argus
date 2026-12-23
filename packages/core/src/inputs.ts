@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { handedTo } from './prompts.js';
-import type { FlowEvent, ManagerLetter, Project, Store } from './store.js';
+import type { FlowEvent, ManagerLetter, OperatorMessage, Project, Store } from './store.js';
 import type { Role } from './types.js';
 
 interface Input {
@@ -14,6 +14,27 @@ interface Input {
   role: Role;
   task: string | undefined;
   letter: string;
+}
+
+/** State is saved first. On retry restore missing receipts from the still-pending requests,
+ * without enqueuing anything from the event log or duplicating an append that succeeded. */
+export function missingReceipts(store: Store, id: string, waiting: ManagerLetter[]): OperatorMessage[] {
+  const missing = new Map<string, OperatorMessage>();
+  for (const letter of waiting) if (typeof letter !== 'string' && letter.request_id) missing.set(letter.request_id, letter);
+  if (!missing.size) return [];
+  let raw: string;
+  try { raw = readFileSync(join(store.dir(id), 'events.jsonl'), 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return [...missing.values()];
+  }
+  for (const line of raw.split('\n')) {
+    if (!line.includes('"request_id"')) continue;
+    let event: FlowEvent;
+    try { event = JSON.parse(line) as FlowEvent; } catch { continue; }
+    if (event.type === 'message' && event.request_id) missing.delete(event.request_id);
+  }
+  return [...missing.values()];
 }
 
 /** A completed first attempt with a session can be corrected once in that same turn.

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../src/store.js';
+import { launcher } from '../src/agent/sandbox.js';
 import { hostPort, serve } from '../src/serve/index.js';
 
 async function setup(t: test.TestContext, options: { host?: string; previewUrl?: string; token?: string } = {}) {
@@ -92,7 +93,8 @@ test('--preview-url preserves a template hostname on real reading requests; Orig
 // The live audit of 2026-10-31: each deploy or restart of a hosted cockpit broke every preview open or shared.
 test('a preview link outlives its server: after a restart the same project and delivery keep their key', async t => {
   const previewUrl = 'https://js-trial1-*.argusbot.cn';
-  const { request, server, store, path } = await setup(t, { previewUrl });
+  const { request, server, store, path, project } = await setup(t, { previewUrl });
+  await writeFile(join(store.dir(project.id), 'previews.jsonl'), '{"key":');
   const links = [path, `${path}&delivery=d-new`];
   const granted = await Promise.all(links.map(async link => new URL(JSON.parse((await request('localhost', link)).body).url)));
   await server.close();
@@ -145,11 +147,48 @@ test('--preview-url rejects credentials, non-HTTP protocols, paths, queries and 
   }
 });
 
+/** A host with no provider installed still needs the Linux sandbox to start. */
+async function previewEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
+  if (process.platform === 'linux') await symlink(launcher('bwrap')[0]!, join(home, 'bwrap'));
+  return { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot };
+}
+
+test('the package smoke test refuses to start when its fake backend is missing', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-e2e-missing-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const script = join(home, 'e2e.mjs');
+  await copyFile(new URL('./fixtures/e2e.mjs', import.meta.url), script);
+  const run = spawnSync(process.execPath, [script, 'Test', join(home, 'work'), join(home, 'installed')], {
+    cwd: home, env: { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot }, encoding: 'utf8',
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /fake-codex\.mjs/);
+  await assert.rejects(stat(join(home, 'projects')), { code: 'ENOENT' });
+});
+
+test('stopping the CLI at its first ready message releases the state root', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-ready-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  // Deliver the signal at the write itself so the result is independent of parent scheduling.
+  const stop = `const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (chunk, ...args) => {
+      if (String(chunk).startsWith('Argus is at ')) process.kill(process.pid, 'SIGTERM');
+      return write(chunk, ...args);
+    };`;
+  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stop),
+    'packages/core/dist/argus.mjs', '--port', '0'], {
+    env: { ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'ready-test' }, timeout: 20_000, encoding: 'utf8',
+  });
+  assert.equal(run.status, 0, run.stderr || String(run.signal));
+  assert.match(run.stdout, /Argus is at/);
+  await assert.rejects(stat(join(home, 'owner.json')), { code: 'ENOENT' });
+});
+
 test('the CLI accepts --preview-url and rejects that origin at the cockpit API, without a backend installed', { timeout: 15_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-cli-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cli = spawn(process.execPath, ['packages/core/dist/argus.mjs', '--port', '0', '--preview-url', 'https://js-trial1-*.argusbot.cn', '--web', home],
-    { env: { ...process.env, ARGUS_HOME: home, ARGUS_WEB_TOKEN: 'preview-test', PATH: '' } });
+    { env: { ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'preview-test' } });
   const ended = once(cli, 'exit');
   t.after(async () => { cli.kill(); await ended; });
   let output = '';
@@ -275,9 +314,10 @@ test('HTTP/1.0 probes without Host, and an empty Host, use the local socket; map
 test('invalid --preview-url CLI arguments all return the same format explanation', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-cli-invalid-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  const env = await previewEnvironment(home);
   for (const value of ['', 'https//*.example.com', '://bad', 'https://*.example.com:99999', 'https://*.example.com/path']) {
     const cli = spawnSync(process.execPath, ['packages/core/dist/argus.mjs', '--preview-url', value], {
-      env: { ...process.env, ARGUS_HOME: home, PATH: '' }, encoding: 'utf8',
+      env, encoding: 'utf8',
     });
     assert.equal(cli.status, 1);
     assert.match(cli.stderr, /--preview-url must be an HTTP\(S\) origin template with one \* in its first DNS label/);

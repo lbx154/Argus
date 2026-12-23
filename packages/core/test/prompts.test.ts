@@ -42,18 +42,21 @@ test("the machine is described with its load, free CPUs, memory, the workspace's
   t.after(() => { if (visible === undefined) delete process.env.CUDA_VISIBLE_DEVICES; else process.env.CUDA_VISIBLE_DEVICES = visible; });
   process.env.CUDA_VISIBLE_DEVICES = '2,3';
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  for (const [load, free] of [[3.25, 13], [23, 0]] as const) {
+  for (const [load, free, available] of [[3.25, 13, 16], [23, 0, 16], [3, 13, 4]] as const) {
     t.mock.method(os, 'loadavg', () => [load, 4, 5]);
+    t.mock.method(os, 'availableParallelism', () => available);
     syncBuiltinESMExports();
     const { bavail, blocks, bsize } = statfsSync(home);
     const disk = `${Math.round(bavail * bsize / 2 ** 30)} GiB free of ${Math.round(blocks * bsize / 2 ** 30)}`;
-    const expected = `16 logical CPUs (load ${load.toFixed(1)}, about ${free} free), 32 GiB of memory; the workspace's disk: ${disk}; project GPUs: CUDA_VISIBLE_DEVICES=2,3.`;
+    const limit = available === 4 ? '4 logical CPUs available to this process, host has ' : '';
+    const cpu = `${limit}16 logical CPUs (load ${load.toFixed(1)}, about ${free} free)`;
+    const expected = `${cpu}, 32 GiB of memory; the workspace's disk: ${disk}; project GPUs: CUDA_VISIBLE_DEVICES=2,3.`;
     assert.equal(instructions('engineer', project, store).split('\n').at(-1), expected);
     const lines: string[] = [];
     const logging = t.mock.method(console, 'log', (line: string) => lines.push(line));
     try { await import(new URL(`../skills/research/machine.mjs?load=${load}`, import.meta.url).href); }
     finally { logging.mock.restore(); }
-    assert.equal(lines[0], `16 logical CPUs (load ${load.toFixed(1)}, about ${free} free)`);
+    assert.equal(lines[0], cpu);
   }
 });
 

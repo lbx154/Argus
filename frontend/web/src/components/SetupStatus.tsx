@@ -5,18 +5,21 @@ import { api, mobilePairingUrl, type ConfigSnapshot } from '../api';
 import { useI18n } from '../i18n';
 import { backendLabel } from '../lib/backend';
 import { requestFailureText } from '../lib/requestFailure';
+import { SandboxWarning } from './WorkspaceShell';
 
 export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSnapshot }) {
   const { locale, t } = useI18n();
   const zh = locale === 'zh-CN';
   const probe = useQuery({ queryKey: ['setup-status'], queryFn: ({ signal }) => api.setup(signal), enabled: open, retry: false });
   const [selected, setSelected] = useState('');
-  const data = probe.data;
+  // A reconnect can change the server's isolation policy while the last result is still cached.
+  const checking = probe.isPending || probe.fetchStatus !== 'idle';
+  const data = checking || probe.isError ? undefined : probe.data;
   const origin = data?.mobile_origins.includes(selected) ? selected : data?.mobile_origins[0];
   const url = origin ? mobilePairingUrl(origin) : '';
   return <section className="settings-section mt-4" data-setup-status>
     <h3 className="mb-3 text-sm font-semibold">{zh ? '后端与沙箱' : 'Backends and sandbox'}</h3>
-    {probe.isPending && <p className="text-xs text-ink-faint">{zh ? '正在探测…' : 'Checking…'}</p>}
+    {checking && <p className="text-xs text-ink-faint">{zh ? '正在探测…' : 'Checking…'}</p>}
     {probe.isError && <p role="alert" className="text-xs text-err">{requestFailureText(probe.error, t).text}</p>}
     {data && <>
       <dl className="grid gap-3 sm:grid-cols-2">
@@ -27,9 +30,15 @@ export function SetupStatus({ open, config }: { open: boolean; config?: ConfigSn
           {row.detail && <dd className="mt-1 break-words text-xs text-ink-faint">{row.detail}</dd>}
         </div>)}
       </dl>
-      <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.bubblewrap
+      {data.sandbox.unsandboxed && <SandboxWarning zh={zh} />}
+      <p className="mt-3 text-xs" data-sandbox-status>{data.sandbox.unsandboxed ? null : data.sandbox.bubblewrap
         ? zh ? 'Bubblewrap：运行探测成功，角色调用使用系统沙箱。' : 'Bubblewrap: launch probe passed; agent calls use OS isolation.'
-        : zh ? 'Bubblewrap：未启用（未安装、运行探测失败或系统不支持）。角色调用使用后端自身权限设置，不代表系统隔离。' : 'Bubblewrap: inactive (missing, launch probe failed, or unsupported OS). Agent calls use backend permission settings; OS isolation is not confirmed.'}
+        : data.sandbox.platform === 'linux'
+          ? data.sandbox.required
+            ? zh ? 'Bubblewrap 探测失败，Linux 角色不会启动。' : 'The bubblewrap probe failed. Linux roles cannot start.'
+            : zh ? '未确认隔离。请在启动角色前检查服务端的沙箱设置。' : 'Isolation is unconfirmed. Check the server sandbox settings before starting roles.'
+          : zh ? '本系统使用后端自身的权限设置。' : 'This platform uses the backend’s own permissions.'}
+        {data.sandbox.detail && <> {data.sandbox.detail}</>}
         {' '}({data.sandbox.platform})</p>
       {url && <div className="mt-5 border-t border-line pt-4" data-mobile-pairing>
         <h3 className="text-sm font-semibold">{zh ? '在手机上打开' : 'Open on your phone'}</h3>

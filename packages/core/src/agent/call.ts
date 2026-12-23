@@ -4,9 +4,10 @@
 // output and usage.
 
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PayloadSchema } from '@argus/contracts';
+import { appendRecords } from '../store.js';
 import { KEPT, type AgentRequest, type AgentResult, type Backend, type CallAgent, type Step, type Usage } from '../types.js';
 import { claude } from './claude.js';
 import { codex } from './codex.js';
@@ -31,6 +32,8 @@ export interface Conversation {
   turn(cli: Cli, prompt: string, turn: { request: AgentRequest; onStep: (step: Step | null) => void; started: number }): Promise<TurnEnd>;
   /** Puts `text` into the turn under way, which reads it at its next step: false when none is. */
   steer?(cli: Cli, text: string): Promise<boolean>;
+  /** An edit in progress: a letter may interrupt the turn once the backend finishes writing. */
+  readonly editing?: Promise<void> | undefined;
 }
 
 /** How a turn ended; `output` is its final answer, the form as filled in. */
@@ -78,7 +81,8 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
     void kept.cli.ended.then(forget);
     request.signal?.addEventListener('abort', () => { forget(); void closeLive(kept); }, { once: true });
   } else await end(key);
-  const confined = sandboxed();
+  const confined = await sandboxed();
+  if (request.signal?.aborted) throw new Error('Run cancelled before starting the CLI.');
   const temps = request.role === 'reviewer' ? privatePath('/tmp', request.cwd) : undefined;
   if (temps) mkdirSync(temps, { recursive: true, mode: 0o700 });
   const tempRoot = temps ? mkdtempSync(join(temps, 'review-')) : undefined;
@@ -86,8 +90,10 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
     const temp = tempRoot;
     const conversation = START[request.backend](request, { confined, schema: formSchema(request.form, request.giver), stem });
     const argv = confined ? confine([request.backend, ...conversation.args], request, temp) : [...launcher(request.backend), ...conversation.args];
+    const env: Record<string, string> = { ...agentEnv(request.backend), ...conversation.env, ...temp && !confined ? { TMPDIR: temp } : {}, ...request.letters ? { ARGUS_LETTERS: request.letters } : {}, ...request.env };
+    delete env.ARGUS_ALLOW_UNSANDBOXED;
     const started: Live = {
-      cli: new Cli(argv, request.cwd, { ...agentEnv(request.backend), ...conversation.env, ...temp && !confined ? { TMPDIR: temp } : {}, ...request.letters ? { ARGUS_LETTERS: request.letters } : {}, ...request.env }),
+      cli: new Cli(argv, request.cwd, env),
       conversation, settings: settings(request), thread: request.resume ?? null, tempRoot,
     };
     live.set(key, started);
@@ -158,11 +164,17 @@ async function once(request: AgentRequest): Promise<AgentResult> {
     };
     // What a call used, as its backend reported it; one it reported nothing for (a stopped turn) adds nothing.
     if (result.usage) {
-      mkdirSync(dirname(request.usageFile), { recursive: true });
-      appendFileSync(request.usageFile, `${JSON.stringify({
-        ts: Date.now() / 1000, callId, role: request.role, backend: request.backend, model: result.model,
-        ms: result.ms, tokens: tokens(result.usage), cost_usd: result.usage.cost_usd ?? null,
-      })}\n`);
+      try {
+        mkdirSync(dirname(request.usageFile), { recursive: true });
+        appendRecords(request.usageFile, {
+          ts: Date.now() / 1000, callId, role: request.role, backend: request.backend, model: result.model,
+          ms: result.ms, tokens: tokens(result.usage), cost_usd: result.usage.cost_usd ?? null,
+        });
+      } catch (cause) {
+        // Preserve the receipt and session in call.end. The call itself has already been made.
+        return { ...result, handoff: null, usageWriteFailed: true,
+          error: `Could not record usage for call ${callId}. Check storage and the receipt before resuming. ${String(cause)}` };
+      }
     }
     return result;
   } finally {
@@ -177,8 +189,9 @@ const HELD = /Session ownership handshake is already held/;
 export const callAgent: CallAgent = Object.assign(async (request: AgentRequest): Promise<AgentResult> => {
   for (let tries = 1; ; tries++) {
     const result = await once(request);
-    if (result.completed || tries >= 10 || request.signal?.aborted || !HELD.test(result.error ?? '')) return result;
+    if (result.completed || result.usageWriteFailed || tries >= 10 || request.signal?.aborted || !HELD.test(result.error ?? '')) return result;
     await new Promise(resolve => setTimeout(resolve, 3000));
+    if (request.signal?.aborted || request.canRetry?.() === false) return result;
   }
 }, {
   /** Ends every CLI kept under a key that starts with `prefix`, and all they started. */
@@ -194,6 +207,10 @@ export const callAgent: CallAgent = Object.assign(async (request: AgentRequest):
   interrupt: async (key: string): Promise<boolean> => {
     const kept = live.get(key);
     if (!kept || kept.cli.gone) return false;
+    while (kept.conversation.editing) {
+      await Promise.race([kept.conversation.editing, kept.cli.ended]);
+      if (live.get(key) !== kept || kept.cli.gone) return false;
+    }
     await end(key);
     return true;
   },

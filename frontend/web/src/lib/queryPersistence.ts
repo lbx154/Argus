@@ -1,8 +1,7 @@
 import type { Query, QueryClient, QueryKey } from '@tanstack/react-query';
 
-/** What a reload needs to draw a project at once: the API handshake, the
- * project list, and each project's snapshot and conversation. */
-const PERSISTED_ROOTS = new Set(['api-meta', 'projects', 'snapshot', 'conversation']);
+/** Restore project views, but always get the current launch's isolation policy from the server. */
+const PERSISTED_ROOTS = new Set(['projects', 'snapshot', 'conversation']);
 export const QUERY_CACHE_KEY = 'argus.query-cache.v1';
 // Browsers give an origin about five million characters of session storage;
 // leave most of it to drafts and the rest of the workbench.

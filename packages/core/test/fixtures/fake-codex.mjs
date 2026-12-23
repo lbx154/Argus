@@ -3,6 +3,7 @@
 // one who moves the work on. The Manager hands the request to the Engineer, the Engineer to the
 // Reviewer, the Reviewer its judgment to the Manager, who reports to the operator.
 import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const emit = message => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -18,9 +19,14 @@ createInterface({ input: process.stdin }).on('line', line => {
   emit({ id, result: { turn: { id: 'turn' } } });
   const request = params.input[0].text;
   const { properties } = params.outputSchema;
-  // A letter from the team reaches the Manager in a turn of its own.
-  const to = request.startsWith('From the ') ? 'operator' : ['reviewer', 'manager', 'engineer'].find(place => properties.to.enum.includes(place));
-  const letter = { engineer: request.trim().split('\n').at(-1), operator: 'The work is done.' }[to] ?? `Ready for the ${to}.`;
+  // Only the Manager's form has a task field. It may now write to itself, too.
+  const to = properties.task ? request.startsWith('From the ') ? 'operator' : 'engineer'
+    : properties.look ? 'reviewer' : 'manager';
+  let letter = { engineer: request.trim().split('\n').at(-1), operator: 'The work is done.' }[to] ?? `Ready for the ${to}.`;
+  if (request.includes('Write hello.txt that says hello')) {
+    if (to === 'reviewer') writeFileSync('hello.txt', 'hello\n', { flag: 'wx' });
+    if (to === 'manager' && readFileSync('hello.txt', 'utf8') === 'hello\n') letter = 'Verified hello.txt.';
+  }
   for (const [method, more] of [
     ['item/completed', { item: { type: 'agentMessage', text: JSON.stringify({ to, letter, open: [], ...properties.task ? { task: '' } : {}, ...properties.tell ? { tell: [] } : {}, ...properties.look ? { look: '' } : {} }) } }],
     ['turn/completed', { turn: { id: 'turn', status: 'completed', error: null } }],

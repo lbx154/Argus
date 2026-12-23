@@ -359,6 +359,154 @@ test('a review returns the work once; the Engineer and the Reviewer each go on i
   assert.match(reviewer?.instructions ?? '', /one Reviewer from its first look to its last review/);
 });
 
+test('an accounting hold that arrives during setup prevents the queued role from starting', async t => {
+  const { store, id, requests, callAgent, events } = await setup(t, [report]);
+  const flow = new Flow(store, callAgent, { onEvent: event => {
+    if (event.type === 'call.start') queueMicrotask(() => flow.edit(id, project => {
+      project.status = 'failed';
+      project.error = 'ENOSPC';
+      project.failures = [{ role: 'engineer', task: 't1', error: 'ENOSPC', usageWriteFailed: true }];
+    }));
+  } });
+  const project = await say(flow, id, 'Check progress');
+  assert.equal(requests.length, 0);
+  assert.equal(project.status, 'failed');
+  assert.equal(project.forManager?.length, 1);
+  assert.equal(events().filter(e => e.type === 'call.end' && !e.completed).length, 1);
+});
+
+test('an interruption after recording an operator message leaves it queued exactly once on restart', async t => {
+  const { flow, id, store, home, events } = await setup(t, []);
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'message') throw new Error('Interrupted after append');
+  });
+  assert.throws(() => flow.say(id, 'Read the new data', { request_id: 'input-1' }), /Interrupted/);
+  assert.equal(events().filter(e => e.type === 'message').length, 1);
+  const next = agent([report]);
+  const restarted = new Flow(new Store(home), next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.deepEqual(next.requests.map(r => r.prompt), ['## Message\nRead the new data']);
+  assert.deepEqual(done.forManager, []);
+  assert.equal(events().filter(e => e.type === 'message').length, 1);
+});
+
+for (const batch of [false, true]) test(`the first saved task consumes its Manager input before a crash (${batch ? 'batch' : 'operator'})`, async t => {
+  const controller = new AbortController();
+  const { flow, id, store, home } = await setup(t, [toEngineer], controller);
+  let snapshot!: Project;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.added') { snapshot = store.load(id); controller.abort(); }
+  });
+  if (batch) {
+    store.save({ ...store.load(id), status: 'working', forManager: [{ text: 'Report A', input_id: 'a' }, { text: 'Report B', input_id: 'b' }] });
+    flow.resume(id);
+  } else await flow.say(id, 'Build the table.', { request_id: 'original' });
+  await flow.settled(id);
+  assert.equal(snapshot.tasks.length, 1);
+  assert.deepEqual(snapshot.forManager, []);
+  assert.equal(snapshot.status, 'working');
+  // Simulate losing everything after the first persisted task, including the later save.
+  const restored = new Store(home);
+  restored.save(snapshot);
+  const next = agent([{ role: 'engineer', to: 'manager', letter: 'Done.' }, report]);
+  const restarted = new Flow(restored, next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks.length, 1);
+  assert.deepEqual(next.requests.map(request => request.role), ['engineer', 'manager']);
+});
+
+for (const to of ['manager', 'planner'] as const) test(`a task's first closed snapshot includes its letter to the ${to}`, async t => {
+  const controller = new AbortController();
+  const start: Step[] = to === 'manager' ? [toEngineer] : [
+    { role: 'manager', to: 'planner', letter: 'Schedule it.' },
+    { role: 'planner', to: 'engineer', letter: brief },
+  ];
+  const { flow, id, store, home } = await setup(t, [...start,
+    { role: 'engineer', to, letter: 'Final calculation.' },
+  ], controller);
+  let closed!: Project;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.closed') { closed = store.load(id); controller.abort(); }
+  });
+  await say(flow, id, 'Compute it.');
+  assert.equal(closed.tasks[0]?.status, 'closed');
+  assert.equal(closed.forManager?.length, 1);
+  assert.equal(closed.inbox.length, to === 'planner' ? 1 : 0);
+  const fresh = new Store(home);
+  fresh.save(closed);
+  const next = agent(to === 'manager' ? [report] : [noted, { role: 'planner', to: 'planner', letter: '' }]);
+  const restarted = new Flow(fresh, next.callAgent);
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.deepEqual(done.forManager, []);
+  assert.deepEqual(next.requests.map(r => r.role).sort(), to === 'planner' ? ['manager', 'planner'] : ['manager']);
+  for (const request of next.requests) assert.match(request.prompt, /Final calculation/);
+});
+
+for (const first of ['add', 'steer', 'withdraw'] as const) test(`the first Planner snapshot after consuming mail includes the whole batch (${first} first)`, async t => {
+  const controller = new AbortController();
+  const items = [
+    { action: 'add', task: '', letter: 'Third task' },
+    { action: 'steer', task: 't1', letter: 'Additional data' },
+    { action: 'withdraw', task: 't2', letter: 'Already covered' },
+  ].sort((a, b) => Number(b.action === first) - Number(a.action === first));
+  const { flow, id, store, requests } = await setup(t, [{
+    role: 'planner', to: 'engineer', letters: [...items.map(row => row.letter), 'Fourth task'],
+    tasks: [...items.map(row => ({ task: row.task, after: [], ...row.action === 'withdraw' && { withdraw: true as const } })),
+      { task: '', after: ['t3'] }],
+  }], controller);
+  const project = store.load(id);
+  project.status = 'working';
+  project.inbox = ['Plan this batch.'];
+  project.tasks = ['t1', 't2'].map(key => ({ id: key, title: key, objective: key, status: 'open', from: 'planner',
+    holder: 'engineer', note: null, ...key === 't2' && { after: ['t1'] } }));
+  project.questions.push({ task: 't1', role: 'engineer', question: 'Which input?' });
+  store.save(project);
+  const save = store.save.bind(store);
+  let committed: Project | undefined;
+  t.mock.method(store, 'save', (next: Project) => {
+    save(next);
+    if (!committed && !next.inbox.length) { committed = store.load(id); controller.abort(); }
+  });
+  flow.resume(id);
+  await flow.settled(id);
+  assert.deepEqual(requests.map(r => r.role), ['planner']);
+  assert.ok(committed);
+  assert.deepEqual(committed.tasks.map(task => task.id), ['t1', 't2', 't3', 't4']);
+  assert.deepEqual(committed.tasks[0]!.unread, [{ from: 'planner', text: 'Additional data' }]);
+  assert.equal(committed.tasks[1]!.status, 'closed');
+  assert.deepEqual(committed.tasks[3]!.after, ['t3']);
+});
+
+test('an interruption after recording an answer preserves the answer and wakes its task on restart', async t => {
+  const { flow, id, store, home } = await setup(t, [toEngineer, { role: 'engineer', to: 'operator', letter: 'Which column?' }]);
+  const asked = await say(flow, id, 'Compute a total');
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'message') throw new Error('Interrupted after append');
+  });
+  assert.throws(() => flow.answer(id, asked.questions[0]!, 'The third one.'), /Interrupted/);
+  const saved = store.load(id);
+  assert.equal(saved.status, 'working');
+  assert.deepEqual(saved.questions, []);
+  const next = agent([{ role: 'engineer', to: 'manager', letter: 'Totaled.' }, report]);
+  const restarted = new Flow(new Store(home), next.callAgent);
+  restarted.resume(id);
+  assert.equal((await restarted.settled(id)).status, 'idle');
+  assert.match(next.requests[0]!.prompt, /They answered: The third one\./);
+});
+
 test("the Engineer's question holds up its task until the operator answers", async t => {
   const question = 'Round the totals, or reject the bad rows?';
   const steps: Step[] = [toEngineer, { role: 'engineer', to: 'operator', letter: question }];
@@ -1130,6 +1278,24 @@ test('a message whose tasks wait on each other is answered once the last of them
   assert.equal(qa(store, await flow.settled(id)).status, 'done');
 });
 
+test('a new Manager question on a stopped project can still retry a busy session', async t => {
+  const { flow, id, requests } = await setup(t, [report]);
+  flow.stop(id);
+  const done = await say(flow, id, 'Only answer me.');
+  assert.equal(done.status, 'stopped');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.canRetry?.(), true);
+});
+
+test('a charged first turn keeps its session even if it sent no visible step', async t => {
+  const { store, id } = await setup(t, []);
+  const flow = new Flow(store, async () => ({
+    callId: 'paid', threadId: 'session-with-usage', completed: false, error: 'interrupted', model: 'test', handoff: null, ms: 1,
+    usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, cost_usd: 0.01 },
+  }));
+  assert.equal((await say(flow, id, 'Run it.')).sessions.manager, 'session-with-usage');
+});
+
 test('a new session whose turn did work before it failed is gone on in, though nothing was counted', async t => {
   const { store, id } = await setup(t, []);
   const requests: AgentRequest[] = [];
@@ -1295,6 +1461,9 @@ for (const legacy of [false, true]) test(`${legacy ? 'legacy' : 'named'} paralle
   while (!store.load(id).failures?.length) await new Promise(resolve => setImmediate(resolve));
   const original = rows().find(row => words(row).includes('A process before failure'))!;
   releaseB(); await flow.settled(id);
+  // A waits for an explicit retry. B must not act on it and then leave it for a second delivery.
+  assert.match(requests[5]!.prompt, /Report B/);
+  assert.doesNotMatch(requests[5]!.prompt, /Report A/);
   if (legacy) {
     // Actual Flow output restored to the self/r23 representation before Resume.
     const old = store.load(id);
@@ -1490,6 +1659,103 @@ test("a task's sessions do not follow it out of a deleted worktree: its next tur
   assert.deepEqual(project.moved ?? [], []);
 });
 
+for (const failure of ['thrown', 'unpaid']) test(`a pending letter timer cannot hide or retry a failed turn (${failure})`, async t => {
+  const held = gate();
+  const { store, id, requests, events, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: held.shut, ...failure === 'thrown' ? { throws: 'backend failed' } : { cut: true } },
+    { role: 'manager', to: 'engineer', letter: 'Read A.', tasks: [{ task: 't1', after: [] }] },
+  ]);
+  const flow = new Flow(store, async request => {
+    const result = await callAgent(request);
+    return request.role === 'engineer' ? { ...result, unpaid: true, error: 'payment required' } : result;
+  }, { deliverLettersAfterMs: 60_000 });
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'A');
+  held.open();
+  const failed = await flow.settled(id);
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 1);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, failure === 'thrown' ? 'backend failed' : 'payment required');
+  assert.equal(failed.failures?.[0]?.unpaid, failure === 'unpaid' ? true : undefined);
+  assert.equal(failed.tasks[0]!.unread?.length, 1);
+  assert.ok(!events().some(event => event.type === 'call.end' && event.cut));
+});
+
+test('a failed timed interrupt leaves the letter for the next turn and reports the error', async t => {
+  const held = gate(), attempted = gate();
+  const { flow, id, requests, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: held.shut, to: 'reviewer', letter: 'Check the work.' },
+    { role: 'manager', to: 'engineer', letter: 'Read the second table.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'reviewer', to: 'manager', letter: 'Checked.' }, report,
+  ], undefined, { deliverLettersAfterMs: 1 });
+  let diagnostic = '';
+  t.mock.method(process.stderr, 'write', (text: string | Uint8Array) => { diagnostic += text; return true; });
+  callAgent.interrupt = async () => { attempted.open(); throw new Error('cannot interrupt CLI'); };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'More data.');
+  await attempted.shut;
+  await tick();
+  held.open();
+  const done = await flow.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.match(requests.find(request => request.role === 'reviewer')!.prompt, /Read the second table/);
+  assert.match(diagnostic, /cannot interrupt CLI/);
+});
+
+test('a turn that finished before its letter timer cancels it instead of interrupting the next turn early', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = gate(), second = gate();
+  const { flow, id, requests, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: first.shut, to: 'engineer', letter: 'Continue.' },
+    { role: 'manager', to: 'engineer', letter: 'Read A.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', waits: second.shut, cut: true },
+    { role: 'manager', to: 'engineer', letter: 'Read B.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', to: 'manager', letter: 'Read both.' },
+    report,
+  ], undefined, { deliverLettersAfterMs: 100 });
+  let cuts = 0;
+  callAgent.interrupt = async () => { cuts++; second.open(); return true; };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'A');
+  t.mock.timers.tick(50);
+  first.open();
+  while (requests.length < 4) await tick();
+  await flow.say(id, 'B');
+  t.mock.timers.tick(50);
+  await tick();
+  const early = cuts;
+  t.mock.timers.tick(50);
+  await tick();
+  second.open();
+  await flow.settled(id);
+  assert.deepEqual([early, cuts], [0, 1]);
+});
+
+test('a confirmed first-turn delivery cut preserves the thread before any visible step', async t => {
+  const held = gate();
+  const { flow, id, requests, callAgent, events } = await setup(t, [
+    toEngineer, { role: 'engineer', waits: held.shut, cut: true },
+    { role: 'manager', to: 'engineer', letter: 'Read the second table.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, { deliverLettersAfterMs: 1 });
+  callAgent.interrupt = async () => { held.open(); return true; };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'More data.');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  const cut = events().find(event => event.type === 'call.end' && event.cut === 'letters');
+  assert.ok(cut?.type === 'call.end' && cut.threadId);
+  const next = requests.filter(request => request.role === 'engineer')[1]!;
+  assert.equal(next.resume, cut.threadId);
+  assert.match(next.prompt, /Read the second table/);
+});
+
 test("a backend that cannot take a letter mid-turn gets the Planner's after a while: Argus ends the turn and it goes on in its session with it", async t => {
   // virtiofs on Copilot: t8's turn ran from 10:15 to 12:04 while the Planner's "freeze now" (11:04) and 22 other
   // letters waited unread, because Copilot cannot take a letter into a turn under way.
@@ -1519,6 +1785,8 @@ test("a backend that cannot take a letter mid-turn gets the Planner's after a wh
   // The fake names a session by the requests made when its turn ends; the cut turn's session goes on.
   assert.match(engineers[2]!.resume ?? '', /^engineer-\d+$/);
   assert.match(engineers[2]!.prompt, /Freeze now: commit the contracts and hand over\./);
+  // The restarted Engineer read this supplement. A subsequent holder must not receive it as unread.
+  assert.doesNotMatch(requests.find(r => r.role === 'reviewer')!.prompt, /Freeze now: commit the contracts and hand over\./);
   assert.ok(events().some(event => event.type === 'letters.delivered' && event.task === 't2'));
   assert.deepEqual(project.failures ?? [], []);
   // The turn Argus ended for the letters is recorded as such, not as the CLI's SIGTERM failure.
@@ -1527,6 +1795,23 @@ test("a backend that cannot take a letter mid-turn gets the Planner's after a wh
   assert.equal(cut.length, 1);
   assert.equal(cut[0]!.type === 'call.end' && cut[0]!.error, null);
   assert.ok(ends.every(event => event.type !== 'call.end' || event.error === null));
+});
+
+test('a delayed publication cannot overwrite a later project edit or an accounting hold', async t => {
+  const { home, flow, id, store } = await setup(t, []);
+  checkout(home);
+  const remote = join(home, 'projects', 'local.git');
+  assert.equal(spawnSync('git', ['init', '-q', '--bare', remote]).status, 0);
+  flow.edit(id, project => { project.publish = remote; });
+  flow.publish(id);
+  const later = { ...store.load(id), name: 'Later name', sessions: { manager: 'new' }, status: 'failed' as const, error: 'ENOSPC',
+    failures: [{ role: 'manager' as const, task: null, error: 'ENOSPC', usageWriteFailed: true as const }] };
+  store.save(later);
+  for (let attempt = 0; !readEvents(store, id).some(event => event.type === 'published'); attempt++) {
+    assert.ok(attempt < 200, 'the local publication did not finish');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.deepEqual(store.load(id), later);
 });
 
 test("a project with a publish remote is pushed there when a task closes, Argus's page on a branch of its own", async t => {
@@ -1552,6 +1837,114 @@ test("a project with a publish remote is pushed there when a task closes, Argus'
   assert.equal(page.status, 0);
   // The page pushed is the one Argus wrote (which it may have written again since).
   assert.equal(page.stdout.split('\n')[0], readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8').split('\n')[0]);
+});
+
+for (const failure of ['throw', 'result']) test(`withdrawal during the retry delay prevents another writable turn (${failure})`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = gate();
+  const { flow, id, store, requests, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', waits: first.shut, to: 'planner', letter: 'A covered B.' },
+    { role: 'engineer', ...failure === 'throw' ? { throws: 'temporary failure' } : { cut: true } },
+    noted,
+    { role: 'planner', to: 'engineer', letters: ['Stop B.'], tasks: [{ task: 't2', after: [], withdraw: true }] },
+  ], undefined, { retryFailedAfterMs: 60_000 });
+  await flow.say(id, 'Run both');
+  while (!events().some(e => e.type === 'call.end' && e.task === 't2')) await tick();
+  first.open();
+  while (store.load(id).tasks[1]?.status !== 'closed') await tick();
+  t.mock.timers.tick(60_001);
+  const done = await flow.settled(id);
+  assert.equal(requests.filter(request => request.session === `${id}/t2.engineer`).length, 1);
+  assert.equal(events().filter(e => e.type === 'call.start' && e.task === 't2').length, 1);
+  assert.deepEqual(done.failures ?? [], []);
+  assert.equal(done.status, 'idle');
+});
+
+test('a withdrawal closes its open question and refuses a delayed answer', async t => {
+  const { store, id, flow } = await setup(t, [{ role: 'planner', to: 'engineer', letters: ['Already solved.'],
+    tasks: [{ task: 't1', after: [], withdraw: true }] }]);
+  const question: Question = { role: 'engineer', task: 't1', question: 'Which table?' };
+  store.save({ ...store.load(id), status: 'working', questions: [question], inbox: ['Review plan.'],
+    tasks: [{ id: 't1', title: 'Table', objective: 'Inspect', status: 'open', holder: 'engineer', from: 'planner', note: null }] });
+  flow.resume(id);
+  const done = await flow.settled(id);
+  assert.deepEqual(done.questions, []);
+  assert.equal(done.status, 'idle');
+  assert.throws(() => flow.answer(id, question, 'Use B.'), /no such open question/);
+  assert.deepEqual(store.load(id).tasks[0]!.note, { from: 'planner', text: 'Already solved.' });
+});
+
+test('withdrawal while forwarding mail cannot reopen a question or send another letter', async t => {
+  const offered = gate(), deliver = gate(), finish = gate();
+  const { flow, store, id, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: 'Open two tasks.' },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', to: 'operator', letter: 'An obsolete question?',
+      tell: [{ task: 't2', letter: 'First' }, { task: 't2', letter: 'Second' }] },
+    { role: 'engineer', waits: finish.shut, to: 'manager', letter: 'B done.' },
+    { role: 'manager', to: 'planner', letter: 'A is no longer needed.' },
+    { role: 'planner', to: 'engineer', letters: ['Stop A.'], tasks: [{ task: 't1', after: [], withdraw: true }] },
+    report,
+  ]);
+  let forwarded = 0;
+  callAgent.steer = async session => {
+    if (!session.endsWith('/t2.engineer')) return false;
+    forwarded++;
+    offered.open();
+    await deliver.shut;
+    return true;
+  };
+  await flow.say(id, 'Start.');
+  await offered.shut;
+  await flow.say(id, 'Withdraw the first task.');
+  while (store.load(id).tasks[0]!.status !== 'closed') await tick();
+  deliver.open();
+  await tick();
+  finish.open();
+  const done = await flow.settled(id);
+  assert.equal(forwarded, 1);
+  assert.deepEqual(done.questions, []);
+  assert.deepEqual(done.tasks[0]!.note, { from: 'planner', text: 'Stop A.' });
+  assert.equal(done.status, 'idle');
+});
+
+test('a task closed during setup cannot start its backend', async t => {
+  const { store, id, requests, callAgent, events } = await setup(t, [toEngineer]);
+  const flow = new Flow(store, callAgent, { onEvent: event => {
+    if (event.type === 'call.start' && event.task === 't1') queueMicrotask(() => flow.edit(id, project => {
+      project.tasks[0]!.status = 'closed';
+    }));
+  } });
+  await say(flow, id, 'Start then withdraw');
+  assert.deepEqual(requests.map(request => request.role), ['manager']);
+  assert.ok(events().some(e => e.type === 'call.end' && e.task === 't1' && !e.callId && !e.completed));
+});
+
+test('a failed event append cannot skip cancellation of a withdrawn task in the saved plan', async t => {
+  const second = gate();
+  const { store, id, flow, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['A', 'B'] },
+    { role: 'engineer', to: 'planner', letter: 'A replaced B.' },
+    { role: 'engineer', waits: second.shut, cut: true }, noted,
+    { role: 'planner', to: 'engineer', letters: ['New task', 'Cancel B.'],
+      tasks: [{ task: '', after: [] }, { task: 't2', after: [], withdraw: true }] },
+    { role: 'engineer', to: 'manager', letter: 'Result.' }, report,
+  ]);
+  let closed = false;
+  callAgent.close = async prefix => { if (prefix === `${id}/t2.`) closed = true; };
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    if (event.type === 'task.added' && event.task.id === 't3') throw new Error('event append failed');
+    append(key, event);
+  });
+  await flow.say(id, 'Run both');
+  while (store.load(id).tasks[1]?.status !== 'closed') await tick();
+  second.open();
+  await flow.settled(id);
+  assert.ok(closed);
 });
 
 test("the Planner withdraws an open task: its turn under way stops, the task closes with the Planner's letter, and nothing is retried", async t => {
@@ -1824,6 +2217,24 @@ test("the team's letters that wait for the Manager are read in one turn and answ
   assert.match(managers[2]!.prompt, /A is done\.[\s\S]*B is done\./);
   assert.equal(project.status, 'idle');
   assert.deepEqual(project.forManager ?? [], []);
+});
+
+test('retrying a failed Manager batch in the same process delivers every waiting letter once', async t => {
+  const { flow, store, id, requests } = await setup(t, [
+    { role: 'manager', throws: 'offline' }, report,
+  ]);
+  const letters = [{ input_id: 'first', text: 'Report A' }, { input_id: 'second', text: 'Report B' }];
+  store.save({ ...store.load(id), status: 'working', forManager: letters });
+  flow.resume(id);
+  const failed = await flow.settled(id);
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.forManager, letters);
+  flow.resume(id);
+  const done = await flow.settled(id);
+  assert.equal(requests.length, 2);
+  for (const request of requests) assert.match(request.prompt, /Report A[\s\S]*Report B/);
+  assert.deepEqual(done.forManager, []);
+  assert.equal(done.status, 'idle');
 });
 
 const retrying = { retryFailedAfterMs: 0 };
@@ -2150,6 +2561,11 @@ test('a task opened after the workspace task closed still gets a worktree while 
   t2Hold.open();
   assert.equal((await done).status, 'idle');
   assert.equal(boxAt(t2Token), undefined);
+  // The final size measurement writes PROGRESS.md after the last turn. Let it
+  // finish before the fixture directory is cleaned up.
+  await flow['progress'].measured();
+  const page = readFileSync(join(flow.store.dir(id), 'PROGRESS.md'), 'utf8');
+  for (const task of ['t2', 't3']) assert.match(page, new RegExp(`- ${task}: \\d+ MiB,`));
 });
 
 test('PROGRESS.md strips duplicate task-id prefixes and marks unstarted tasks as waiting for their dependencies', async t => {

@@ -3,13 +3,13 @@
 // sent only what is new. What each hand-off field means is in the form's own schema, not here.
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs';
-import { cpus, loadavg, totalmem } from 'node:os';
+import { availableParallelism, cpus, loadavg, totalmem } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEPT, type Role } from './types.js';
 import type { Note, Project, Store, Task } from './store.js';
-import { sandboxed } from './agent/sandbox.js';
 import { NO_FORM } from './agent/handoff.js';
+import { UNSANDBOXED_WARNING, unsandboxedReason } from './agent/sandbox.js';
 import { isCheckout, WORKTREES } from './worktrees.js';
 import { lettersOn } from './letters.js';
 import { packSetups } from './packSetup.js';
@@ -127,7 +127,7 @@ function where(project: Project, store: Store, role: Role): string {
   const library = skillsHome(store.home);
   return section('Where things are', [
     `Workspace: ${project.workdir}`,
-    sandboxed() && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files another task or session needs inside the workspace.',
+    unsandboxedReason ? UNSANDBOXED_WARNING : process.platform === 'linux' && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files another task or session needs inside the workspace.',
     `Argus's record of this project: ${store.dir(project.id)} (PROGRESS.md where the work stands, rebuilt from the rest; project.json holds the tasks and their state; events.jsonl every letter)`,
     project.chief && `You work for the operator across all their projects. Every project's record is in ${resolve(store.home, 'projects')}/<id>/, this one's among them: read them; only a project's own team changes it. The operator knows them by name:`,
     ...project.chief ? store.list().filter(other => other.id !== project.id).map(other => `- ${other.id}: ${other.name || other.request.split('\n')[0]!.slice(0, 80) || '(no request yet)'}`) : [],
@@ -143,7 +143,9 @@ function where(project: Project, store: Store, role: Role): string {
     KEPT.includes(project.backend)
       ? `Your session stays open between your turns: what you start in the background runs on after your turn ends, till your task closes (the Manager's and the Planner's, till the project's work comes to rest).${role === 'reviewer' ? ' On a task you are one Reviewer from its first look to its last review: what you saw and said before is yours to build on.' : ''}`
       : 'Your session ends with each turn, and everything you started with it.',
-    lettersOn() && letters(role),
+    lettersOn() && (unsandboxedReason && role !== 'engineer' && project.backend !== 'codex'
+      ? 'You have no command tool to send letters during this turn. Include your findings in your hand-off.'
+      : letters(role)),
     ...packSetups(store.home).map(pack => pack.state === 'ready'
       ? `The ${pack.name} pack's tools are installed in ${pack.home}; what its setup set for your commands is in ${resolve(pack.home, 'env')} (already in your environment).`
       : `The ${pack.name} pack's setup ${pack.state === 'failed' ? 'failed' : 'has not finished'}: its tools are not installed. Its output: ${pack.log}.`),
@@ -167,12 +169,14 @@ const letters = (role: Role): string => [
  * workspace's disk nor the team's processes, so the disk is said here. */
 function machine(workdir: string): string {
   const count = cpus().length;
+  const available = availableParallelism();
+  const limit = available < count ? `${available} logical CPUs available to this process, host has ` : '';
   const load = loadavg()[0]!;
   const gpus = process.env.CUDA_VISIBLE_DEVICES;
   const gib = (blocks: number, size: number): number => Math.round(blocks * size / 2 ** 30);
   let disk = '';
   try { const { bavail, blocks, bsize } = statfsSync(workdir); disk = `; the workspace's disk: ${gib(bavail, bsize)} GiB free of ${gib(blocks, bsize)}`; } catch { /* no workspace yet */ }
-  return `${count} logical CPUs (load ${load.toFixed(1)}, about ${Math.max(0, count - load).toFixed(0)} free), ${Math.round(totalmem() / 2 ** 30)} GiB of memory${disk}; project GPUs: CUDA_VISIBLE_DEVICES=${(gpus ?? '(unset)') || '(none)'}.`;
+  return `${limit}${count} logical CPUs (load ${load.toFixed(1)}, about ${Math.max(0, count - load).toFixed(0)} free), ${Math.round(totalmem() / 2 ** 30)} GiB of memory${disk}; project GPUs: CUDA_VISIBLE_DEVICES=${(gpus ?? '(unset)') || '(none)'}.`;
 }
 
 export const managerPrompt = (message: string, resumed: boolean): string => resumed ? message : section('Message', message);

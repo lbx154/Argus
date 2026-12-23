@@ -137,6 +137,25 @@ describe('web API protocol handshake', () => {
     close();
   });
 
+  it('updates the isolation warning when the same workbench reconnects to a different launch', async () => {
+    vi.useFakeTimers();
+    let meta = currentMeta;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(`data: ${JSON.stringify({ type: 'connected', meta })}\n\n`)));
+    const { openProjectStates, setStreamEntry } = await import('../api');
+    const changed = vi.fn();
+    setStreamEntry('http://localhost/assets/index.js', changed);
+    const close = openProjectStates(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    const unsafe = { ...currentMeta, runtime: { ...currentMeta.runtime, unsandboxed: true } };
+    meta = unsafe;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(changed).toHaveBeenLastCalledWith(unsafe);
+    meta = currentMeta;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(changed).toHaveBeenLastCalledWith(currentMeta);
+    close();
+  });
+
   it('routes list and snapshot frames separately while retaining only the row cursor for reconnection', async () => {
     vi.useFakeTimers();
     const updates = [{ type: 'project', id: 'p-b', row: null }, { type: 'snapshot', id: 'p-a', snapshot: currentSnapshot }];

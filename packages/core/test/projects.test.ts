@@ -12,7 +12,6 @@ import { serve } from '../src/serve/index.js';
 /** A cockpit whose Manager answers at once, except its first `<hang>` turn, which waits for Stop. */
 async function setup(t: TestContext, token?: string) {
   const home = await mkdtemp(join(tmpdir(), 'argus-projects-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const web = join(home, 'web');
   await mkdir(web);
   await writeFile(join(web, 'manifest.webmanifest'), '{"name":"Argus"}');
@@ -32,6 +31,7 @@ async function setup(t: TestContext, token?: string) {
   const store = new Store(home);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web, ...(token ? { token } : {}) });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   const call = (path: string, init: RequestInit = {}) =>
     fetch(served.url + path, { ...init, headers: { ...token ? { authorization: `Bearer ${token}` } : {}, ...init.headers } });
   const send = (method: string, path: string, body?: unknown) =>

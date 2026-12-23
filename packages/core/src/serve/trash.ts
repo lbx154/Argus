@@ -29,7 +29,7 @@ export function trash(store: Store, runs: Runs, project: (id: string) => Project
       const { id: sid, workdir } = project(id!);
       runs.stop(sid);
       // The call it interrupts still records how it ended, into the project's directory.
-      if (runs.live(sid).since !== null) throw new HttpError(409, 'The work is stopping; delete the project once it has stopped.', 'work_stopping');
+      if (runs.live(sid).since !== null || runs.hasStandalone(sid)) throw new HttpError(409, 'The work is stopping; delete the project once it has stopped.', 'work_stopping');
       const to = join('trash', `${sid}-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}`);
       mkdirSync(bin, { recursive: true });
       renameSync(store.dir(sid), join(store.home, to));

@@ -68,9 +68,15 @@ test('recorded task: dialogue and map share hidden progress while asking, closin
     const end = record.indexOf(event) + 1;
     if (event.type === 'task.closed') work.tasks[2]!.status = 'closed';
     const reading = projectRecord(record.slice(0, end));
-    const row = conversationRows(reading, work, idle).find(row => row.type === 'ui.task');
+    const row = conversationRows(reading, work, idle).find(row => row.type === 'ui.task' && row.item_id === 't3');
     const map = progressMap(store, work, 0, []).tasks.find(task => task.id === 't3');
-    if (!row) continue;
+    assert.ok(row);
+    if (end <= record.indexOf(added)) {
+      // The task is already saved. Neither view can date it until its event arrives.
+      assert.equal(row.ts, undefined);
+      assert.equal(map!.ts, undefined);
+      continue;
+    }
     assert.equal(row.ts, ts);
     assert.equal(map!.ts, ts);
     assert.equal(map!.started_ts, ts);
@@ -80,7 +86,7 @@ test('recorded task: dialogue and map share hidden progress while asking, closin
     assert.deepEqual(row.result_paths, []); // The fragment ends before the Manager reports.
     // Controlled pending state over the real record: the question itself owns the card.
     work.questions = [{ role: 'reviewer', task: 't3', question: 'Ship the recorded result?' }];
-    const asking = conversationRows(reading, work, idle).find(row => row.type === 'ui.task')!;
+    const asking = conversationRows(reading, work, idle).find(row => row.type === 'ui.task' && row.item_id === 't3')!;
     const card = progressMap(store, work, 0, []).tasks.find(task => task.id === 't3')!;
     assert.equal(asking.progress, '');
     assert.equal(card.latest_action, undefined);

@@ -52,6 +52,8 @@ export interface AgentRequest {
   callsDir: string;
   usageFile: string;
   signal?: AbortSignal;
+  /** Recheck the project's accounting hold before retrying a busy backend session. */
+  canRetry?: () => boolean;
   /** The session's letterbox, where it writes letters as its turn goes on (ARGUS_LETTERS). */
   letters?: string;
   /** Variables the turn's commands get beyond the backend's own: those installed packs' setups wrote. */
@@ -101,6 +103,8 @@ export interface AgentResult {
   error: string | null;
   /** The model service wants paying (HTTP 402) before it serves another turn. */
   unpaid?: true;
+  /** The backend ran, but its usage receipt could not be appended. Retrying could pay twice. */
+  usageWriteFailed?: true;
   /** The form the turn ended with, once accepted. */
   handoff: HandOff | null;
   model: string | null;

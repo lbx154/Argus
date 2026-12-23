@@ -141,7 +141,7 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
       const { id: sid, backend, workdir, effort } = project(id!);
       const dir = store.dir(sid);
       const started = Date.now();
-      const { completed, error } = await runs.callAgent({
+      const { completed, error } = await runs.standalone(sid, 'probe', {
         backend, role: 'manager', form: 'manager', access: 'read', cwd: workdir, prompt: 'Write to the operator the one word: ok.',
         model, ...effort ? { effort } : {}, callsDir: join(dir, 'calls'), usageFile: join(dir, 'usage.jsonl'),
       }).catch((thrown: unknown) => ({ completed: false, error: thrown instanceof Error ? thrown.message : String(thrown) }));

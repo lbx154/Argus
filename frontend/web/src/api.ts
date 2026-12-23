@@ -114,7 +114,7 @@ export interface ConfigSnapshot {
 }
 export interface SetupStatus {
   backends: { backend: string; installed: boolean; version: string | null; detail: string }[];
-  sandbox: { bubblewrap: boolean; platform: string };
+  sandbox: { bubblewrap: boolean; platform: string; required?: boolean; unsandboxed?: boolean; detail?: string };
   mobile_origins: string[];
 }
 /** One model the backend offers: whether it is the backend's default, and its price. */
@@ -1045,8 +1045,12 @@ const NON_RETRYABLE_STREAM_STATUSES = new Set([401, 404]);
 type StreamOptions = { onOpen?: () => void; onClose?: (info: StreamCloseInfo) => void; onState?: (state: ProjectState) => void };
 
 let streamEntry: string | undefined;
+let streamMeta: ((meta: ApiMeta) => void) | undefined;
 /** The entry's own import.meta.url, supplied by main before any stream opens. */
-export function setStreamEntry(url: string): void { streamEntry = url; }
+export function setStreamEntry(url: string | undefined, connected?: (meta: ApiMeta) => void): void {
+  streamEntry = url;
+  streamMeta = connected;
+}
 
 /** One selected project's rows and snapshot, together with changes to the project list. */
 export const openConversation = (
@@ -1082,7 +1086,9 @@ function follow(path: string, label: string, onFrame: (frame: EventMsg) => void,
               controller.abort();
               return;
             }
-            requireCompatibleApiMeta(frame.meta);
+            const meta = requireCompatibleApiMeta(frame.meta);
+            apiMetaPromise = Promise.resolve(meta);
+            streamMeta?.(meta);
             return;
           }
           if (frame.type === 'projects' || frame.type === 'project' || frame.type === 'snapshot') {

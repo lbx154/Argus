@@ -29,9 +29,10 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
     ...request.model ? ['--model', request.model] : [],
     ...request.effort ? ['--reasoning-effort', request.effort] : [],
     // Inside bubblewrap the sandbox is bubblewrap's; outside it, copilot's own path checks. A
-    // turn that may not write sees only the tools that read.
+    // turn that may not write sees only the tools that read, and inside bubblewrap, where its
+    // workdir is mounted read-only, the shell, so that a Reviewer can rerun a check.
     request.access === 'write' && confined ? '--yolo' : '--allow-all-tools',
-    ...request.access === 'read' ? [`--available-tools=view,rg,glob,${tool.name}`] : [],
+    ...request.access === 'read' ? [`--available-tools=view,rg,glob,${confined ? 'bash,read_bash,stop_bash,' : ''}${tool.name}`] : [],
     ...[...request.readDirs ?? [], ...request.writeDirs ?? []].flatMap(dir => ['--add-dir', dir]),
     '--plugin-dir', plugin,
     ...request.resume ? [`--resume=${request.resume}`] : [],
@@ -42,10 +43,25 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   let last: Record<string, unknown> | null = null;
   /** The session's context at its last tool call, as copilot measures it: past the project's limit, the next turn starts afresh. */
   let context: number | undefined;
+  // Copilot can truncate a file before writing its replacement. Count overlapping edits, including a subagent's.
+  const edits = new Set<string>();
+  let editing: Promise<void> | undefined;
+  let written: () => void;
   const consume = (event: Record<string, unknown>): (Step | null)[] => {
-    if (event.agentId !== undefined) return []; // a subagent's
     const data = isJsonObject(event.data) ? event.data : {};
-    if (event.type === 'assistant.message') {
+    if (typeof data.toolCallId === 'string') {
+      if (event.type === 'tool.execution_start' && ['apply_patch', 'edit', 'create'].includes(String(data.toolName))) {
+        edits.add(data.toolCallId);
+        editing ??= new Promise<void>(resolve => { written = resolve; });
+      } else if (event.type === 'tool.execution_complete' && edits.delete(data.toolCallId) && !edits.size) {
+        written();
+        editing = undefined;
+      }
+    }
+    if (event.agentId !== undefined) return []; // a subagent's
+    // A new session is named as it starts, so a turn cut off before its result keeps it, and what it spent.
+    if (event.type === 'session.start') threadId = typeof data.sessionId === 'string' ? data.sessionId : threadId;
+    else if (event.type === 'assistant.message') {
       last = data;
       const calls = Array.isArray(data.toolRequests) ? data.toolRequests.filter(isJsonObject) : [];
       // What it thought first, as copilot sums it up, then what it says and runs.
@@ -63,6 +79,7 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   };
   return {
     args,
+    get editing() { return editing; },
     env: {
       // Extensions are an experimental feature, enabled for this run only.
       COPILOT_CLI_ENABLED_FEATURE_FLAGS: [process.env.COPILOT_CLI_ENABLED_FEATURE_FLAGS, 'EXTENSIONS'].filter(Boolean).join(','),
@@ -72,7 +89,9 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
     async turn(cli, prompt, { onStep, started }) {
       await cli.once(prompt, event => {
         for (const step of consume(event)) onStep(step);
-        return event.type === 'result';
+        // A failed result can arrive before stderr explains it (in particular a session still held).
+        // Let that CLI exit so closing it here cannot cut off the diagnostic and its retry.
+        return event.type === 'result' && (completed || error !== null);
       });
       if (/No session, task, or name matched\b/.test(cli.stderr.join('\n'))) threadId = null;
       const requests = Array.isArray(last?.toolRequests) ? last.toolRequests.filter(isJsonObject) : [];

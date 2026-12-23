@@ -15,7 +15,7 @@ const status: Status = {
     { backend: 'claude', installed: false, version: null, detail: 'not found on PATH' },
     { backend: 'pi', installed: true, version: null, detail: 'version probe failed' },
   ],
-  sandbox: { bubblewrap: false, platform: 'linux' },
+  sandbox: { bubblewrap: false, platform: 'linux', required: true, detail: 'namespace denied' },
   mobile_origins: ['http://192.168.1.5:23456', 'http://10.1.2.3:23456'],
 };
 async function mount(data = status, open = true) {
@@ -41,7 +41,22 @@ it('shows installation, version failures and the failed sandbox probe as facts',
   expect(text()).toContain('Not installed');
   expect(text()).toContain('codex 1.2.3');
   expect(text()).toContain('version probe failed');
-  expect(text()).toContain('OS isolation is not confirmed');
+  expect(text()).toContain('Linux roles cannot start');
+  expect(text()).toContain('namespace denied');
+});
+
+it('does not promise that an older Linux service refuses unsandboxed calls', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: false, platform: 'linux' } });
+  expect(text()).toContain('Isolation is unconfirmed');
+  expect(text()).not.toContain('Linux roles cannot start');
+});
+
+it('shows the active unsandboxed exception and its impact instead of a blocked launch', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: false, platform: 'linux', required: false, unsandboxed: true, detail: 'namespace denied' } });
+  expect(text()).toContain('no file or process isolation');
+  expect(text()).toContain('namespace denied');
+  expect(text()).not.toContain('Linux roles cannot start');
+  expect(view!.root.findByProps({ role: 'alert' })).toBeTruthy();
 });
 
 it('encodes the existing token with a reachable host and lets the user choose an interface', async () => {
@@ -58,4 +73,17 @@ it('offers no phone QR code for a loopback-only service', async () => {
   await mount({ ...status, sandbox: { bubblewrap: true, platform: 'linux' }, mobile_origins: [] });
   expect(view!.root.findAllByType(QRCodeSVG)).toHaveLength(0);
   expect(text()).toContain('launch probe passed');
+});
+
+it('withdraws the previous isolation result while rechecking and after a failed refresh', async () => {
+  await mount({ ...status, sandbox: { bubblewrap: true, platform: 'linux' } });
+  expect(text()).toContain('launch probe passed');
+  let fail!: (error: Error) => void;
+  vi.mocked(api.setup).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { void client!.invalidateQueries({ queryKey: ['setup-status'] }); });
+  await vi.waitFor(() => expect(text()).toContain('Checking…'));
+  expect(text()).not.toContain('launch probe passed');
+  await act(async () => { fail(new Error('Setup is unavailable')); });
+  await vi.waitFor(() => expect(view!.root.findByProps({ role: 'alert' })).toBeTruthy());
+  expect(text()).not.toContain('launch probe passed');
 });

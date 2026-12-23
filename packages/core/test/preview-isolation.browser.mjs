@@ -52,7 +52,14 @@ try {
     const page = await context.newPage();
     const requests = new Map(), statuses = new Map(), headers = new Map();
     const observe = async target => {
-      const cdp = await context.newCDPSession(target);
+      let cdp;
+      try { cdp = await context.newCDPSession(target); }
+      catch (error) {
+        // Chromium can keep a child in the parent's renderer. Its network events
+        // are then on the session we already observe. Both POSTs remain required.
+        if (target !== page && error.message.includes("part of the parent frame's session")) return;
+        throw error;
+      }
       await cdp.send('Network.enable');
       cdp.on('Network.requestWillBeSent', event => requests.set(event.requestId, event.request));
       cdp.on('Network.requestWillBeSentExtraInfo', event => headers.set(event.requestId, event.headers));

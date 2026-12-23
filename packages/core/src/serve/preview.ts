@@ -2,14 +2,13 @@
 // unguessable project/delivery hostname; this host has neither credentials nor API routes.
 
 import { randomBytes } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { pipeline, Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { crc32, deflateRaw } from 'node:zlib';
-import type { Project, Store } from '../store.js';
+import { appendRecords, type Project, type Store } from '../store.js';
 import { sendFile, typeOf, under } from './files.js';
 import { HttpError, hostPort, requestOrigin, type Context, type Handler } from './index.js';
 import { jsonLines } from './views.js';
@@ -102,7 +101,7 @@ export function preview(store: Store, project: (id: string) => Project, result: 
     ['GET', /^\/api\/projects\/([^/]+)\/artifact\/preview$/, async context => {
       const { work, path, delivery } = html(context);
       let key = granted(work.id).find(row => row.delivery === delivery)?.key;
-      if (!key) appendFileSync(join(store.dir(work.id), 'previews.jsonl'), `${JSON.stringify({ key: key = randomBytes(16).toString('hex'), delivery })}\n`);
+      if (!key) appendRecords(join(store.dir(work.id), 'previews.jsonl'), { key: key = randomBytes(16).toString('hex'), delivery });
       const incoming = requestOrigin(context.request);
       // Where *.localhost resolves: a browser on this machine. Another loopback address keeps the keyed port.
       const local = ['localhost', '127.0.0.1', '0.0.0.0', '[::]', '[::1]'].includes(incoming.hostname.replace(/\.$/, ''));

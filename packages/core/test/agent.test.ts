@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { schemaErrors } from '@argus/contracts';
 import { quoteTokenUsage } from '@argus/runtime';
 import { formSchema, judge } from '../src/agent/handoff.js';
-import { agentEnv, confine, privatePath, sandboxed } from '../src/agent/sandbox.js';
+import { copilot } from '../src/agent/copilot.js';
+import { pi } from '../src/agent/pi.js';
+import { agentEnv, checkSandbox, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
+import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { writing } from '../src/agent/steps.js';
-import { BACKENDS, callAgent, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
+import { BACKENDS, callAgent, Flow, Store, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
+import { readEvents, snapshot } from '../src/serve/views.js';
 
 // The fake CLIs stand in for every backend on PATH, installed as npm installs a node CLI: a
 // link on POSIX, on Windows the .cmd shim npm writes beside it. HOME and ARGUS_HOME are the test's own.
@@ -26,11 +32,16 @@ for (const name of BACKENDS) {
   if (process.platform === 'win32') copyFileSync(fixture('fake-agent.cmd'), join(bin, `${name}.cmd`));
   else symlinkSync(join(bin, 'fake-agent.mjs'), join(bin, name));
 }
-Object.assign(process.env, {
-  HOME: home, USERPROFILE: home, ARGUS_HOME: join(root, 'argus'), PATH: `${bin}${delimiter}${process.env.PATH}`,
-  GH_TOKEN: 'push', MY_SECRET: 'secret', ANTHROPIC_API_KEY: 'login', COPILOT_GITHUB_TOKEN: 'login',
-});
-for (const name of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'PI_CODING_AGENT_DIR']) delete process.env[name];
+if (process.platform !== 'win32') {
+  symlinkSync(process.execPath, join(bin, 'node'));
+  for (const name of ['bwrap', 'true', 'ps']) {
+    const path = launcher(name)[0]!;
+    if (isAbsolute(path)) symlinkSync(path, join(bin, name));
+  }
+}
+cliEnvironment(home, bin, join(root, 'argus'));
+Object.assign(process.env, { GH_TOKEN: 'push', MY_SECRET: 'secret', ANTHROPIC_API_KEY: 'login', COPILOT_GITHUB_TOKEN: 'login' });
+// Register every case synchronously. Yielding at module scope can run this hook before later cases are registered.
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const usageFile = join(root, 'argus', 'usage.jsonl');
@@ -38,11 +49,14 @@ const usageFile = join(root, 'argus', 'usage.jsonl');
 const formed = (form: string, output: unknown): unknown => output && typeof output === 'object' && !Array.isArray(output) && 'to' in output
   ? { ...output, ...(form === 'engineer' || form === 'review') && !('tell' in output) ? { tell: [] } : {},
       ...form === 'engineer' && !('look' in output) ? { look: '' } : {} } : output;
-const call = (backend: Backend, scenario: object, more: Partial<AgentRequest> = {}) => callAgent({
-  backend, role: 'engineer', form: 'engineer', cwd: work, access: 'write',
-  prompt: JSON.stringify({ ...scenario, ...'output' in scenario ? { output: formed(more.form ?? 'engineer', (scenario as { output: unknown }).output) } : {} }),
-  callsDir: join(root, 'argus', 'calls'), usageFile, ...more,
-});
+const call = async (backend: Backend, scenario: object, more: Partial<AgentRequest> = {}) => {
+  assert.ok(existsSync(join(bin, process.platform === 'win32' ? `${backend}.cmd` : backend)), `Missing test CLI: ${backend}`);
+  return callAgent({
+    backend, role: 'engineer', form: 'engineer', cwd: work, access: 'write',
+    prompt: JSON.stringify({ ...scenario, ...'output' in scenario ? { output: formed(more.form ?? 'engineer', (scenario as { output: unknown }).output) } : {} }),
+    callsDir: join(root, 'argus', 'calls'), usageFile, ...more,
+  });
+};
 const seen = (backend: Backend) => JSON.parse(readFileSync(join(work, `seen-${backend}.json`), 'utf8')) as {
   schema: { required: string[]; properties: Record<string, { type?: unknown; enum?: unknown[] }> }; env: string[]; ends?: boolean; instructions?: string; run: string; model?: string;
   steered?: string;
@@ -117,6 +131,99 @@ test('under bubblewrap a turn writes the directories it is given to write only w
   assert.deepEqual(argv.slice(argv.indexOf(cache) - 2, argv.indexOf(cache) + 1), ['--bind-try', join(root, 'argus', 'cache'), cache]);
   assert.equal(argv[argv.indexOf('XDG_CACHE_HOME') + 1], cache);
   assert.equal(argv[argv.indexOf('npm_config_cache') + 1], join(cache, 'npm'));
+});
+
+test('under bubblewrap a native CLI can run skills with Argus’s Node in a private home', { skip: process.platform !== 'linux' && 'Linux only' }, t => {
+  const original = process.execPath;
+  t.after(() => { process.execPath = original; });
+  const node = join(home, '.nvm', 'bin', 'node');
+  mkdirSync(join(home, '.nvm', 'bin'), { recursive: true });
+  writeFileSync(node, '');
+  process.execPath = node;
+  const argv = confine(['/bin/true'], {
+    backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access: 'read', callsDir: '', usageFile: '',
+  });
+  const at = argv.indexOf(node);
+  assert.deepEqual(argv.slice(at - 1, at + 2), ['--ro-bind', node, '/run/argus/bin/node']);
+  assert.ok(!argv.includes(join(home, '.nvm')));
+});
+
+test('the startup probe reports tools missing on the sandbox PATH', { skip: process.platform !== 'linux' }, async () => {
+  assert.deepEqual(await checkSandbox(), ['git', 'python3', 'rg', 'g++', 'lean', 'gp', 'SAT solver']);
+});
+
+test('the role uses the probed launcher even if its tools supply a different PATH', { skip: process.platform !== 'linux' }, async () => {
+  await checkSandbox();
+  const env = { PATH: work };
+  const [command, ...args] = confine(['/bin/true'], {
+    backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access: 'read', env, callsDir: '', usageFile: '',
+  });
+  assert.equal(command, fs.realpathSync(join(bin, 'bwrap')));
+  const checked = spawnSync(command!, args, { cwd: work, env, encoding: 'utf8' });
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
+test('a native shell in either role uses the running Node and sees only its project and login', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
+  const state = join(root, 'argus');
+  const own = join(state, 'projects', 'own');
+  const other = join(state, 'projects', 'other');
+  const skills = join(state, 'skills');
+  const legacy = join(work, 'legacy');
+  for (const dir of [own, other, skills, legacy, join(home, '.copilot')]) mkdirSync(dir, { recursive: true });
+  for (const file of [join(home, 'unrelated-login'), join(home, '.copilot', 'config.json'), join(state, 'web-token'),
+    join(other, 'record'), join(own, 'record'), join(work, 'source')]) writeFileSync(file, 'test');
+  writeFileSync(join(legacy, 'node'), '#!/bin/sh\necho v12\n', { mode: 0o755 });
+  for (const access of ['read', 'write'] as const) {
+    const env = { PATH: `${legacy}${delimiter}${process.env.PATH}` };
+    const [file, ...args] = confine(['/bin/sh', '-ec', `
+      node --version
+      test -r "$HOME/.copilot/config.json" && test -r "$ARGUS_HOME/projects/own/record" || exit 11
+      test ! -e "$HOME/unrelated-login" && test ! -e "$ARGUS_HOME/web-token" || exit 12
+      test ! -e "$ARGUS_HOME/projects/other" && test -z "$GH_TOKEN$MY_SECRET" || exit 13
+      test "$(/bin/cat source)" = test && test -n "$COPILOT_GITHUB_TOKEN" || exit 14
+      if (echo bad > "$ARGUS_HOME/projects/own/record") 2>/dev/null; then exit 15; fi
+      if [ "$1" = read ]; then
+        if (echo bad > source) 2>/dev/null || /usr/bin/touch created 2>/dev/null || /usr/bin/touch "$ARGUS_HOME/skills/new" 2>/dev/null; then exit 16; fi
+      else
+        /usr/bin/touch created "$ARGUS_HOME/skills/new"
+      fi
+      echo ok > /tmp/check
+    `, 'test', access], {
+      backend: 'copilot', role: access === 'read' ? 'reviewer' : 'engineer', form: access === 'read' ? 'review' : 'engineer',
+      cwd: work, access, prompt: '', env, readDirs: [own], writeDirs: [skills], callsDir: own, usageFile: '',
+    });
+    const result = spawnSync(file!, args, { env: { ...agentEnv('copilot'), ...env }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), process.version);
+    assert.equal(readFileSync(join(work, 'source'), 'utf8'), 'test');
+  }
+});
+
+test('only the selected Lean tools and the standalone solver enter the private home read-only', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
+  const elan = join(home, '.elan');
+  const selected = join(elan, 'toolchains', 'leanprover--lean4---v4.1');
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  for (const dir of [join(elan, 'bin'), join(selected, 'bin'), join(selected, 'lib', 'lean'), join(home, 'solver')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(elan, 'settings.toml'), 'default_toolchain = "leanprover/lean4:v4.1"\n');
+  writeFileSync(join(selected, 'lib', 'lean', 'Init.olean'), 'library');
+  for (const file of [join(elan, 'bin', 'lean'), join(selected, 'bin', 'lean'), join(selected, 'bin', 'lake'),
+    join(selected, 'bin', 'cadical'), join(home, 'solver', 'z3')]) writeFileSync(file, '#!/bin/sh\necho installed\n', { mode: 0o755 });
+  for (const file of [join(elan, 'toolchains', 'other'), join(home, 'solver', 'private')]) writeFileSync(file, 'private');
+  process.env.PATH = [join(elan, 'bin'), join(home, 'solver'), path].join(delimiter);
+  const [file, ...args] = confine(['/bin/sh', '-ec', `
+    lean; lake; cadical; z3
+    test -r "$HOME/.elan/toolchains/leanprover--lean4---v4.1/lib/lean/Init.olean"
+    test ! -e "$HOME/.elan/settings.toml"
+    test ! -e "$HOME/.elan/toolchains/other"
+    test ! -e "$HOME/solver/private"
+    if (echo changed > "$(command -v lean)") 2>/dev/null; then exit 11; fi
+  `], { backend: 'copilot', role: 'engineer', form: 'engineer', prompt: '', cwd: work, access: 'write', callsDir: '', usageFile: '' });
+  const result = spawnSync(file!, args, { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), Array(4).fill('installed'));
 });
 
 test('under bubblewrap codex reads the files its config names, however the config quotes them', { skip: process.platform !== 'linux' && 'Linux only' }, t => {
@@ -242,13 +349,142 @@ for (const backend of BACKENDS) {
   });
 }
 
-// What a job started with `nohup … &` and one started with `setsid` noted in their files.
-const jobs = (): string[] => ['nohup', 'setsid'].map(how => {
-  const file = join(work, `job-${how}.txt`);
-  const noted = readFileSync(file, 'utf8');
-  rmSync(file);
-  return noted;
+test('copilot and pi: a role that only reads may run a check under bubblewrap, and only there', () => {
+  const calls = join(root, 'argus', 'calls');
+  mkdirSync(calls, { recursive: true });
+  const tools = (backend: typeof copilot, access: Access, confined: boolean): string[] | undefined => {
+    const { args } = backend({ backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access, callsDir: calls, usageFile: '' },
+      { confined, schema: formSchema('review'), stem: join(calls, 'tools') });
+    const at = args.indexOf('--tools');
+    return (args.find(arg => arg.startsWith('--available-tools='))?.slice(18) ?? (at < 0 ? undefined : args[at + 1]))?.split(',');
+  };
+  for (const backend of [copilot, pi]) {
+    const [inside, outside] = [tools(backend, 'read', true)!, tools(backend, 'read', false)!];
+    assert.deepEqual([inside.includes('bash'), outside.includes('bash')], [true, false]);
+    for (const list of [inside, outside]) {
+      assert.ok(list.includes('hand_off'));
+      assert.ok(!list.some(name => ['edit', 'write', 'create', 'apply_patch'].includes(name)));
+    }
+    assert.equal(tools(backend, 'write', true), undefined);
+  }
 });
+
+test('a full usage journal holds the paid turn without another backend call and keeps its receipt', async t => {
+  const store = new Store(join(root, 'argus'));
+  const { id } = store.create({ workdir: work, request: '', backend: 'copilot', model: null });
+  const file = join(store.dir(id), 'usage.jsonl');
+  const append = fs.appendFileSync;
+  const fail = t.mock.method(fs, 'appendFileSync', ((path, ...args) => {
+    if (path === file) throw Object.assign(new Error('ENOSPC writing usage'), { code: 'ENOSPC' });
+    return append(path, ...args);
+  }) as typeof append);
+  syncBuiltinESMExports();
+  t.after(() => { fail.mock.restore(); syncBuiltinESMExports(); });
+  const roles: string[] = [];
+  const flow = new Flow(store, async request => {
+    roles.push(request.role);
+    if (request.role === 'manager') return { callId: 'dispatch', threadId: 'm', completed: true, error: null, ms: 1, usage: null, model: null,
+      handoff: { form: 'manager', to: roles.length === 1 ? 'engineer' : 'manager', letters: ['Compute.'] } };
+    return call('copilot', { output: { ...handoff, to: 'manager' } }, { callsDir: request.callsDir, usageFile: file });
+  }, { retryFailedAfterMs: 1 });
+  await flow.say(id, 'Compute.');
+  await flow.settled(id);
+  assert.deepEqual(roles, ['manager', 'engineer']);
+  const saved = store.load(id);
+  assert.equal(saved.status, 'failed');
+  assert.match(saved.error ?? '', /ENOSPC/);
+  assert.ok(saved.sessions['t1.engineer']);
+  const receipt = readEvents(store, id).find(e => e.type === 'call.end' && e.role === 'engineer');
+  assert.ok(receipt?.type === 'call.end' && receipt.completed && receipt.usageWriteFailed && receipt.usage?.cost_usd === 0.05);
+  assert.equal(snapshot(store, saved, { since: null, calls: [], requests: [] }).spend_status, 'partial');
+  fail.mock.restore();
+  syncBuiltinESMExports();
+  const resumed: AgentRequest[] = [];
+  const after = new Flow(store, async request => {
+    resumed.push(request);
+    return { callId: `resumed-${request.role}`, threadId: request.resume!, completed: true, error: null, ms: 1, usage: null, model: null,
+      handoff: { form: request.form, to: request.role === 'engineer' ? 'manager' : 'operator', letters: ['Recovered.'] } };
+  });
+  after.resume(id);
+  assert.equal((await after.settled(id)).status, 'idle');
+  assert.equal(resumed[0]?.resume, saved.sessions['t1.engineer']);
+});
+
+test('a torn usage line cannot swallow the next priced call', async () => {
+  const file = join(root, 'argus', 'usage-recovered.jsonl');
+  mkdirSync(join(root, 'argus'), { recursive: true });
+  const torn = '{"cost_usd":';
+  writeFileSync(file, torn);
+  const result = await call('copilot', { output: handoff }, { usageFile: file });
+  const lines = readFileSync(file, 'utf8').split('\n');
+  assert.equal(lines[0], torn);
+  assert.equal(JSON.parse(lines[1]!).callId, result.callId);
+  assert.equal(JSON.parse(lines[1]!).cost_usd, 0.05);
+});
+
+test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {
+  const session = 'p-edit/t1.engineer';
+  t.after(() => callAgent.close!(session));
+  const file = join(work, 'calculation.py');
+  writeFileSync(file, 'original');
+  let stopped: Promise<boolean> | undefined;
+  const result = await call('copilot', { patch: file }, { session, onStep: step => {
+    if (step.text === 'Writing the file.') stopped = callAgent.interrupt!(session);
+  } });
+  assert.equal(await stopped, true);
+  assert.equal(result.completed, false);
+  assert.equal(readFileSync(file, 'utf8'), 'revised');
+  assert.match(readFileSync(join(root, 'argus', 'calls', `${result.callId}.jsonl`), 'utf8'), /tool\.execution_complete/);
+});
+
+for (const reason of ['stop', 'accounting hold']) test(`copilot: ${reason} during the session-lock wait prevents a second launch`, async t => {
+  const cwd = mkdtempSync(join(root, 'busy-'));
+  const callsDir = join(root, 'argus', `busy-${reason}`);
+  const controller = new AbortController();
+  let allowed = true;
+  const delay = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 3000) {
+      if (reason === 'stop') controller.abort();
+      else allowed = false;
+      return delay(callback, 0);
+    }
+    return delay(callback, ms, ...args);
+  });
+  const result = await call('copilot', { output: handoff }, {
+    cwd, callsDir, resume: 'busy', signal: controller.signal, canRetry: () => allowed,
+  });
+  assert.equal(readdirSync(callsDir).filter(file => file.endsWith('.jsonl')).length, 1);
+  assert.match(result.error ?? '', /Session ownership handshake/);
+  assert.equal(result.completed, false);
+});
+
+test('copilot: a session still held is retried even when stderr follows the failed result', { timeout: 30_000 }, async () => {
+  const result = await call('copilot', { output: handoff }, { resume: 'busy' });
+  assert.deepEqual([result.completed, result.threadId, result.handoff?.to, result.usage?.cost_usd], [true, 'busy', 'reviewer', 0.05]);
+});
+
+test('copilot: a first turn cut off keeps its session and what it spent', { timeout: 30_000 }, async () => {
+  const server = createServer().listen(0, '127.0.0.1').unref();
+  await once(server, 'listening');
+  const controller = new AbortController();
+  const file = join(root, 'argus', 'usage-cut.jsonl');
+  const pending = call('copilot', { hang: (server.address() as AddressInfo).port }, { signal: controller.signal, usageFile: file });
+  const [job] = await once(server, 'connection') as [Socket];
+  job.unref().on('error', () => {}).resume();
+  controller.abort();
+  const cut = await pending;
+  assert.equal(cut.completed, false);
+  // The result event never came: the session is the one its start named, and its log says what it cost.
+  assert.ok(cut.threadId);
+  assert.equal(cut.usage?.cost_usd, 0.05);
+  assert.equal((JSON.parse(readFileSync(file, 'utf8')) as { cost_usd: number }).cost_usd, 0.05);
+  const next = await call('copilot', { output: handoff }, { resume: cut.threadId! });
+  assert.deepEqual([next.completed, next.threadId], [true, cut.threadId]);
+});
+
+// What a job started with `nohup … &` and one started with `setsid` noted in their files.
+const jobs = (port: number): string[] => ['nohup', 'setsid'].map(how => readFileSync(join(work, `job-${port}-${how}.txt`), 'utf8'));
 const unseen = process.platform === 'win32' && 'Windows shows a turn nothing its CLI started once the CLI has exited';
 
 for (const backend of ['codex', 'claude'] as const) {
@@ -259,7 +495,8 @@ for (const backend of ['codex', 'claude'] as const) {
     server.on('connection', (job: Socket) => held.push(job.unref().on('error', () => {}).resume()));
     const session = `p-test/t1.${backend}`;
     t.after(() => callAgent.close!('p-test/'));
-    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port: (server.address() as AddressInfo).port } }, { session });
+    const port = (server.address() as AddressInfo).port;
+    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port } }, { session });
     for (let waited = 0; held.length < 2; waited += 50) {
       assert.ok(waited < 10_000, 'the jobs did not start');
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -279,17 +516,21 @@ for (const backend of ['codex', 'claude'] as const) {
       assert.ok(waited < 10_000, 'a job outlived its session');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.deepEqual(jobs(), ['started\n', 'started\n']);
+    assert.deepEqual(jobs(port), ['started\n', 'started\n']);
   });
 
   test(`${backend}: rotating to a fresh session keeps background jobs alive until the task closes`, { skip: unseen, timeout: 30_000 }, async t => {
+    // Reproduce a prior case that timed out before collecting its markers.
+    const previous = join(work, 'job-nohup.txt');
+    writeFileSync(previous, 'previous job\n');
     const server = createServer().listen(0, '127.0.0.1').unref();
     await once(server, 'listening');
     const held: Socket[] = [];
     server.on('connection', (job: Socket) => held.push(job.unref().on('error', () => {}).resume()));
     const session = `p-fresh/t1.${backend}`;
     t.after(() => callAgent.close!('p-fresh/'));
-    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port: (server.address() as AddressInfo).port } }, { session });
+    const port = (server.address() as AddressInfo).port;
+    const first = await call(backend, { output: handoff, jobs: { ms: 60_000, port } }, { session });
     for (let waited = 0; held.length < 2; waited += 50) {
       assert.ok(waited < 10_000, 'the jobs did not start');
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -303,7 +544,8 @@ for (const backend of ['codex', 'claude'] as const) {
       assert.ok(waited < 10_000, 'a job outlived task close');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.deepEqual(jobs(), ['started\n', 'started\n']);
+    assert.deepEqual(jobs(port), ['started\n', 'started\n']);
+    assert.equal(readFileSync(previous, 'utf8'), 'previous job\n');
   });
 }
 
@@ -433,7 +675,19 @@ test('stopping a turn ends what it started, however it was detached', { skip: un
     assert.ok(waited < 10_000, 'a job outlived the stop');
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  assert.deepEqual(jobs(), ['started\n', 'started\n']);
+  assert.deepEqual(jobs(port), ['started\n', 'started\n']);
+});
+
+test('losing the fixture directory fails before any backend can start', async () => {
+  const moved = join(root, 'unavailable');
+  renameSync(bin, moved);
+  try {
+    for (const backend of BACKENDS) {
+      await assert.rejects(call(backend, { output: handoff }), new RegExp(`Missing test CLI: ${backend}`));
+    }
+  } finally {
+    renameSync(moved, bin);
+  }
 });
 
 test('a CLI not on PATH says how to install it', async () => {
@@ -451,7 +705,8 @@ test('a CLI not on PATH says how to install it', async () => {
   }
 });
 
-test('an Engineer whose workdir holds Argus home writes the workdir, not the record it is given to read', { skip: !sandboxed() && 'requires bubblewrap' }, async () => {
+test('an Engineer whose workdir holds Argus home writes the workdir, not the record it is given to read', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   // The test's root holds ARGUS_HOME; the project's record is given to read, as every turn's is.
   const record = join(root, 'argus', 'projects', 'p-held');
   mkdirSync(record, { recursive: true });
@@ -463,7 +718,8 @@ test('an Engineer whose workdir holds Argus home writes the workdir, not the rec
   assert.equal(readFileSync(kept, 'utf8'), 'record');
 });
 
-test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, with its task', { skip: !sandboxed() && 'requires bubblewrap' }, async () => {
+test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, with its task', async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const { readdirSync } = await import('node:fs');
   const temps = privatePath('/tmp', work);
   const result = await call('codex', { tempProbe: true, output: { to: 'manager', letter: 'probe', open: [] } },
@@ -482,7 +738,8 @@ test('a review uses disk /tmp under Argus home and cleans it when the CLI ends, 
   assert.deepEqual(readdirSync(temps).filter(name => name.startsWith('review-')), []);
 });
 
-test('parallel reviewers and an already running Engineer cannot read or overwrite another review’s private /tmp', { skip: !sandboxed() && 'requires bubblewrap', timeout: 30_000 }, async t => {
+test('parallel reviewers and an already running Engineer cannot read or overwrite another review’s private /tmp', { timeout: 30_000 }, async t => {
+  if (!await sandboxed()) return t.skip('requires bubblewrap');
   const { existsSync, readdirSync } = await import('node:fs');
   const engineerSession = 'p-isolation/t1.engineer';
   t.after(() => callAgent.close!('p-isolation/'));

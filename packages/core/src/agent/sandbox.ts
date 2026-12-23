@@ -2,7 +2,7 @@
 // its call is given, system software, the CLI itself, and a private home per workdir into which
 // only the CLI's login and settings are brought. The operator may register more environment values.
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -11,11 +11,93 @@ import { credentials } from '../credentials.js';
 import type { AgentRequest, Backend } from '../types.js';
 
 
-let bwrap: boolean | undefined;
-/** Bubblewrap that starts here: a host may refuse it the user namespace it needs. Probed once. */
-export function sandboxed(): boolean {
-  bwrap ??= process.platform === 'linux' && spawnSync('bwrap', ['--ro-bind', '/', '/', 'true'], { stdio: 'ignore' }).status === 0;
-  return bwrap;
+const NAMESPACES = ['--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc'];
+let bwrap: Promise<string[]> | undefined;
+let probedLauncher: string | undefined;
+class SandboxProbeError extends Error {
+  constructor(readonly reason: string) { super(`${reason} Linux roles require a working bwrap.`); }
+}
+export const UNSANDBOXED_WARNING = 'WARNING — Argus is running unsandboxed. Argus provides no file or process isolation for roles, including resumed work. Only run trusted projects.';
+/** Set only at CLI startup, before loading projects, packs or saved credentials. */
+export let unsandboxedReason: string | undefined;
+
+function bubblewrapPath(): string {
+  const found = which('bwrap');
+  if (!found) throw new SandboxProbeError('Bubblewrap probe failed (bwrap is not installed on PATH).');
+  return real(found);
+}
+
+export async function startSandbox(allowUnsandboxed: boolean): Promise<string[]> {
+  try { return await checkSandbox(); }
+  catch (error) {
+    if (!(error instanceof SandboxProbeError)) throw error;
+    if (!allowUnsandboxed) throw new Error([
+      error.message,
+      'Install the bubblewrap package and make bwrap available on PATH. For timeouts, check system load and retry.',
+      'Ask your administrator to check unprivileged user namespaces, or use a host or container that supports bubblewrap.',
+      'For trusted work only, --allow-unsandboxed or ARGUS_ALLOW_UNSANDBOXED=1 permits this launch with no file or process isolation for roles.',
+    ].join('\n'));
+    unsandboxedReason = error.reason;
+    return [];
+  }
+}
+
+/** Share one launch probe. Its result lists optional commands missing from the sandbox. */
+export function checkSandbox(): Promise<string[]> {
+  if (process.platform !== 'linux') return Promise.resolve([]);
+  return bwrap ??= new Promise<string[]>((resolve, reject) => {
+    // Binding / recursively also remounts unrelated host filesystems. Exercise the role's
+    // namespaces and Node with system software alone, before opening a project or its login.
+    const executable = bubblewrapPath();
+    const child = execFile(executable, [
+      ...NAMESPACES, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+      ...SYSTEM.flatMap(path => ['--ro-bind-try', path, path]), ...runtimeTools(process.env.PATH),
+      '--', '/bin/sh', '-ec', `
+        for tool do command -v "$tool" >/dev/null || echo "$tool"; done
+        found=
+        for solver in minisat cryptominisat5 cadical kissat z3; do
+          if command -v "$solver" >/dev/null; then found=yes; break; fi
+        done
+        test -n "$found" || echo 'SAT solver'
+        exec node --version
+      `, 'argus', 'git', 'python3', 'rg', 'g++', 'lean', 'gp',
+    ], { env: { PATH: process.env.PATH } }, (error, stdout, stderr) => {
+      clearTimeout(timer);
+      const missing = stdout.trim().split(/\r?\n/);
+      if (!error && missing.pop() === process.version) {
+        probedLauncher = executable;
+        return resolve(missing);
+      }
+      const why = error?.code === 'ENOENT' ? 'bwrap is not installed on PATH' : stderr.trim() || error?.code || 'Node did not start';
+      reject(new SandboxProbeError(`Bubblewrap probe failed (${why}).`));
+    });
+    // Namespace teardown can keep pipes open long after bwrap exits. Once it exited
+    // successfully AND we have the final line, execFile already has the entire report.
+    let report = '\n';
+    const finish = (): void => {
+      if (child.exitCode === 0 && report.endsWith(`\n${process.version}\n`)) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }
+    };
+    child.stdout?.on('data', chunk => { report += chunk; finish(); });
+    child.once('exit', finish);
+    // Do not wait on the pipes of a process stuck in a kernel wait.
+    const timer = setTimeout(() => {
+      reject(new SandboxProbeError('Bubblewrap probe timed out after 10 seconds.'));
+      child.kill('SIGKILL');
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+    }, 10_000);
+  });
+}
+
+/** A failed Linux probe rejects calls unless the operator already accepted that failure at startup. */
+export async function sandboxed(): Promise<boolean> {
+  if (unsandboxedReason) return false;
+  await checkSandbox();
+  return process.platform === 'linux';
 }
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
@@ -128,7 +210,9 @@ export function agentEnv(backend: Backend): Record<string, string> {
     if (value === undefined || setInSettings?.has(name)) continue;
     if (signsInWith(name) || !/^(GH_|GITHUB_|GIT_)|^SSH_AUTH_SOCK$|TOKEN|SECRET|KEY/i.test(name)) kept[name] = value;
   }
-  return { ...kept, ...credentials() };
+  const env = { ...kept, ...credentials() };
+  delete env.ARGUS_ALLOW_UNSANDBOXED;
+  return env;
 }
 
 /** Where agents working in `cwd` keep `path`, a file of their home or of Argus's. */
@@ -165,6 +249,37 @@ function gitCommonDir(cwd: string): string[] {
 }
 
 const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/sys'];
+/** Elan's proxy needs its home. Use only an already installed toolchain, without exposing
+ * the proxy's settings or running a host installer on a project's lean-toolchain file. */
+function leanRoot(): string | undefined {
+  const lean = which('lean');
+  if (!lean) return;
+  const elan = real(process.env.ELAN_HOME || join(homedir(), '.elan'));
+  const versions = join(elan, 'toolchains');
+  let root = dirname(dirname(real(lean)));
+  if (root === elan) {
+    const selected = process.env.ELAN_TOOLCHAIN || /^default_toolchain\s*=\s*"([^"]+)"/m.exec(read(join(elan, 'settings.toml')))?.[1];
+    if (!selected) return;
+    root = join(versions, selected.replaceAll('/', '--').replaceAll(':', '---'));
+  }
+  if (dirname(root) === versions && real(root) === root && isFile(join(root, 'lib', 'lean', 'Init.olean'))) return root;
+  return;
+}
+
+/** Only the runtime files, read-only. Keep the rest of the host's installation and home private. */
+function runtimeTools(path: string | undefined): string[] {
+  const args = ['--ro-bind', real(process.execPath), '/run/argus/bin/node'];
+  const solver = which('z3');
+  if (solver && solver === real(solver)) args.push('--ro-bind', solver, '/run/argus/bin/z3');
+  const lean = leanRoot();
+  if (lean) {
+    for (const part of ['lib', 'bin/lean', 'bin/lake', 'bin/cadical']) {
+      const file = join(lean, part);
+      if (file === real(file)) args.push('--ro-bind-try', file, file);
+    }
+  }
+  return [...args, '--setenv', 'PATH', ['/run/argus/bin', lean && join(lean, 'bin'), path].filter(Boolean).join(delimiter)];
+}
 
 /** `argv` under bubblewrap, seeing only what the call is given. */
 export function confine(argv: string[], request: AgentRequest, temp?: string): string[] {
@@ -217,10 +332,12 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
   const ordered = [...new Map(mounts.map(mount => [mount.join('\0'), mount])).values()]
     .sort((a, b) => depth(a[1]) - depth(b[1]) || Number(a[0] !== a[1]) - Number(b[0] !== b[1]));
   return [
-    'bwrap', '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-uts', '--unshare-ipc',
+    // A pack or the team's tools can set the role's PATH. Use the launcher the host checked.
+    probedLauncher ?? bubblewrapPath(), ...NAMESPACES,
     '--proc', '/proc', '--dev-bind', '/dev', '/dev', '--tmpfs', '/dev/shm',
     ...temp ? ['--bind', temp, '/tmp'] : ['--tmpfs', '/tmp'],
     ...ordered.flatMap(([source, target, writable]) => [writable ? '--bind-try' : '--ro-bind-try', source, target]),
+    ...runtimeTools(request.env?.PATH ?? process.env.PATH),
     // The sandbox ends with the CLI, and everything in it: a session's CLI outlives what it started.
     '--setenv', 'TMPDIR', '/tmp', '--setenv', 'XDG_CACHE_HOME', join(homedir(), '.cache'), '--setenv', 'npm_config_cache', join(homedir(), '.cache', 'npm'),
     '--chdir', cwd, '--', executable, ...args,

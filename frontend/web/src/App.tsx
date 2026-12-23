@@ -11,7 +11,7 @@ import { LearningLibrary, type LearningScope } from './components/LearningLibrar
 import { ComposerRuntime } from './components/ComposerRuntime';
 import { TopBar } from './components/TopBar';
 import { ReplyChoiceContext } from './components/ReplyOptions';
-import { WorkspaceHeader, WorkspaceShell } from './components/WorkspaceShell';
+import { SandboxWarning, WorkspaceHeader, WorkspaceShell } from './components/WorkspaceShell';
 import { EventStream, latestConversationDelivery, SessionIdContext, WorkspaceRootsContext } from './components/EventStream';
 import { ChatBox } from './components/ChatBox';
 import { promptHistory, type PromptSources } from './lib/promptCompletion';
@@ -92,7 +92,7 @@ const MapPanel = lazy(async () => {
   return { default: module.MapPanel };
 });
 
-export default function App() {
+export default function App({ unsandboxed = false }: { unsandboxed?: boolean }) {
   const notifications = useBrowserNotifications();
   const { locale, t } = useI18n();
   // The pairing error carries a fixed English message; show the localized copy instead.
@@ -905,6 +905,7 @@ export default function App() {
       <SessionIdContext.Provider value={snap?.session.id ?? null}>
       <WorkspaceRootsContext.Provider value={workspaceRoots}>
       <main className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
+        {unsandboxed && <SandboxWarning zh={locale === 'zh-CN'} />}
         <ActionNotice notice={daemonManageOpen ? null : notice} onClose={dismissNotice} />
         <div className="flex min-h-0 flex-1">
         {showProject ? (

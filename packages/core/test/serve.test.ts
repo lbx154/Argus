@@ -65,7 +65,6 @@ function agent(steps: Step[]): { callAgent: CallAgent; requests: AgentRequest[];
 
 async function setup(t: TestContext, steps: Step[], token?: string) {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const web = join(home, 'web');
   await mkdir(join(web, 'assets'), { recursive: true });
   await writeFile(join(web, 'index.html'), '<!doctype html><title>Argus</title><script type="module" crossorigin src="/assets/app-1.js"></script>');
@@ -74,6 +73,7 @@ async function setup(t: TestContext, steps: Step[], token?: string) {
   const { callAgent, requests, closed } = agent(steps);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web, ...(token ? { token } : {}) });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   const headers = token ? { authorization: `Bearer ${token}` } : {};
   const call = (path: string, init: RequestInit = {}) => fetch(served.url + path, { ...init, headers: { ...headers, ...init.headers } });
   const get = async <T = Record<string, unknown>>(path: string): Promise<T> => {
@@ -273,6 +273,34 @@ test('a recorded request is accepted again without another message or Manager ca
   assert.equal((replay.at(-1)!.result as {kind:string}).kind,'received');
   assert.equal(readEvents(store,work.id).filter(event=>event.type==='message'&&event.request_id===requestId).length,1);
   assert.equal((await get<ConversationPage>(`/api/projects/${work.id}/conversation`)).rows.filter(row=>row.type==='ui.operator').length,1);
+});
+
+for (const restart of [false, true]) test(`a saved request missing its event survives ${restart ? 'restart' : 'an immediate retry'} without a duplicate turn`, async t => {
+  const { home, store, post, requests } = await setup(t, [{ role: 'manager', to: 'operator', letter: 'Done once.' }]);
+  const { id } = store.create({ request: '', workdir: '', backend: 'codex', model: null });
+  const path = `/api/projects/${id}/message/stream`;
+  const input = { text: 'Use the original data.', request_id: 'kept' };
+  const broken = t.mock.method(store, 'append', () => { throw new Error('disk full after saving the queue'); });
+  const failure = await frames(await post(path, input));
+  assert.equal(failure.at(-1)?.type, 'error');
+  broken.mock.restore();
+  assert.deepEqual(store.load(id).forManager, [input]);
+  assert.equal(requests.length, 0);
+  const next = agent([{ role: 'manager', to: 'operator', letter: 'Done once.' }]);
+  const server = restart && await serve({ store: new Store(home), callAgent: next.callAgent, backend: 'codex', model: null, port: 0, web: home });
+  if (server) {
+    t.after(() => server.close());
+    await eventually(async () => store.load(id), project => !project.forManager?.length);
+  }
+  const retry = () => server ? fetch(server.url + path, { method: 'POST', body: JSON.stringify({ ...input, text: 'Changed body' }) })
+    : post(path, { ...input, text: 'Changed body' });
+  await Promise.all([retry(), retry()].map(async response => frames(await response)));
+  const calls = [...requests, ...next.requests];
+  assert.deepEqual(calls.map(call => call.prompt), ['## Message\nUse the original data.']);
+  assert.deepEqual(store.load(id).forManager, []);
+  const messages = readEvents(store, id).filter(event => event.type === 'message' && event.request_id === input.request_id);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.type === 'message' && messages[0].text, input.text);
 });
 
 test('simultaneous POSTs with one identity record one message and call the Manager once', async t => {
@@ -768,7 +796,6 @@ test('a failed review holds up its task and leaves its sessions running, the Eng
 
 test('work a shutdown cut off goes on when Argus starts again; what the operator stopped stays stopped', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const task = { id: 't1', title: 'Summarize the CSV.', from: 'manager' as const, objective: brief, status: 'open' as const, holder: 'engineer' as const, note: null };
   const [cut, stopped] = [0, 1].map(() => store.create({ workdir: '', request: 'Summarize data.csv', backend: 'codex', model: null }));
@@ -777,13 +804,13 @@ test('work a shutdown cut off goes on when Argus starts again; what the operator
   const { callAgent, requests } = agent([{ role: 'engineer', to: 'manager', letter: 'report.md written' }, { role: 'manager', to: 'operator', letter: 'Done.' }]);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   await eventually(async () => store.load(cut!.id).status, status => status === 'idle');
   assert.deepEqual([requests.map(request => request.role), store.load(stopped!.id).status], [['engineer', 'manager'], 'stopped']);
 });
 
 test("a reply a shutdown cut off on a resting project is given when Argus starts again", async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const project = store.create({ workdir: '', request: 'What is in data.csv?', backend: 'codex', model: null });
   store.append(project.id, { type: 'message', from: 'operator', text: 'What is in data.csv?', request_id: 'r1' });
@@ -791,6 +818,7 @@ test("a reply a shutdown cut off on a resting project is given when Argus starts
   const { callAgent, requests } = agent([{ role: 'manager', to: 'operator', letter: 'Three columns.' }]);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   await eventually(async () => store.load(project.id).forManager ?? [], letters => letters.length === 0);
   assert.deepEqual([requests.map(request => request.role), store.load(project.id).status], [['manager'], 'idle']);
 });
@@ -993,6 +1021,44 @@ test('two messages sent to a stopped project show only the actual call as runnin
   }
 });
 
+for (const purpose of ['rewrite', 'probe']) test(`an unrecorded ${purpose} charge holds the project outside its Manager conversation`, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-draft-usage-'));
+  const store = new Store(home);
+  const project = store.create({ request: '', workdir: '', backend: 'copilot', model: null });
+  project.sessions.manager = 'real-conversation';
+  store.save(project);
+  let calls = 0;
+  const served = await serve({ store, backend: 'copilot', model: null, port: 0, web: home, callAgent: async () => {
+    calls++;
+    return { callId: 'rewrite-1', threadId: 'draft-only', completed: true, error: 'ENOSPC recording draft usage', usageWriteFailed: true,
+      handoff: null, model: 'test', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 0, cost_usd: 0.1 }, ms: 1 };
+  } });
+  t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const base = `${served.url}/api/projects/${project.id}`;
+  const rewrite = async () => (await fetch(base + '/prompt/rewrite', { method: 'POST', body: JSON.stringify({ text: 'Draft' }) })).json();
+  const probe = async () => (await fetch(base + '/model-choices/probe', { method: 'POST', body: JSON.stringify({ model: 'test' }) })).json();
+  if (purpose === 'rewrite') {
+    const response = await rewrite();
+    assert.equal(response.error_code, 'rewrite_failed');
+    assert.equal(response.rewritten, 'Draft');
+  } else assert.equal((await probe()).ok, false);
+  const saved = store.load(project.id);
+  assert.equal(saved.status, 'failed');
+  assert.ok(saved.failures?.some(failure => failure.usageWriteFailed));
+  assert.deepEqual(saved.sessions, { manager: 'real-conversation' });
+  const receipt = readEvents(store, project.id).find(e => e.type === 'usage.failed');
+  assert.ok(receipt?.type === 'usage.failed' && receipt.purpose === purpose && receipt.callId === 'rewrite-1'
+    && receipt.threadId === 'draft-only' && receipt.usage?.cost_usd === 0.1);
+  const snap = await (await fetch(base + '/snapshot')).json() as Snapshot;
+  assert.equal(snap.spend_status, 'partial');
+  const conversation = await (await fetch(base + '/conversation')).json() as ConversationPage;
+  assert.deepEqual(conversation.rows, []);
+  assert.equal((await rewrite()).error_code, 'rewrite_failed');
+  assert.equal((await probe()).ok, false);
+  assert.equal(calls, 1);
+});
+
 test('the Manager rewrites a draft in a turn of its own, and a failed rewrite leaves the draft as it was', async t => {
   const { store, post, requests } = await setup(t, [
     { role: 'manager', to: 'operator', letter: '把 data.csv 每列求和，结果写进 report.md。' },
@@ -1034,6 +1100,59 @@ test('a model tried or a draft rewritten counts in what was spent, but not as wh
   assert.deepEqual([after.usage_summary?.call_count, after.spend_usd], [3, 0.03]);
   assert.deepEqual(after.last_call, ran.last_call);
   assert.deepEqual([after.last_call?.model, after.roles.find(role => role.role === 'manager')?.model], ['fake-model', 'fake-model']);
+});
+
+test('a plan saved before its task events remains visible once per task after restart', async t => {
+  const { store, get, requests } = await setup(t, []);
+  const project = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  project.status = 'stopped';
+  project.tasks = ['t1', 't2', 't3'].map(id => ({ id, title: `Work on ${id}`, objective: id,
+    holder: 'engineer', status: 'open', from: 'planner', note: null }));
+  store.save(project);
+  store.append(project.id, { type: 'task.added', task: project.tasks[0]! });
+  const path = `/api/projects/${project.id}/conversation`;
+  const page = await get<ConversationPage>(path + '?limit=2');
+  assert.deepEqual(page.rows.map(row => [row.item_id, row.state]), [['t2', 'paused'], ['t3', 'paused']]);
+  const earlier = await get<ConversationPage>(path + '?limit=2&before=' + page.before);
+  assert.deepEqual(earlier.rows.map(row => row.item_id), ['t1']);
+  assert.equal(readEvents(store, project.id).length, 1);
+  store.append(project.id, { type: 'task.added', task: project.tasks[1]! });
+  const rows = (await get<ConversationPage>(path)).rows;
+  assert.deepEqual(rows.map(row => row.item_id), ['t1', 't2', 't3']);
+  assert.equal(requests.length, 0);
+});
+
+test('a stale question on a closed legacy task cannot overwrite the closing letter', async t => {
+  const { store, post, requests } = await setup(t, []);
+  const project = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  project.status = 'asking';
+  project.tasks.push({ id: 't1', title: 'Tables', objective: 'Inspect', status: 'closed', holder: 'engineer', from: 'planner',
+    note: { from: 'planner', text: 'No more work.' } });
+  project.questions.push({ role: 'engineer', task: 't1', question: 'Which table?' });
+  store.save(project);
+  const reply = await post(`/api/projects/${project.id}/decisions/engineer-t1/resolve`, { note: 'Use B.' });
+  assert.equal(reply.status, 409);
+  assert.equal((await reply.json() as { code: string }).code, 'question_closed');
+  assert.deepEqual(store.load(project.id).tasks, project.tasks);
+  assert.equal(requests.length, 0);
+});
+
+test('deleting a project waits for an interrupted model probe to finish recording its charge', async t => {
+  let release!: () => void;
+  const until = new Promise<void>(resolve => { release = resolve; });
+  const { store, requests, call, post } = await setup(t, [{ role: 'manager', to: 'operator', letter: 'ok', until }]);
+  const { id } = store.create({ workdir: '', request: '', backend: 'codex', model: null });
+  const base = `/api/projects/${id}`;
+  const probe = post(base + '/model-choices/probe', { model: 'test' });
+  await eventually(async () => requests.length, size => size === 1);
+  const first = await call(base, { method: 'DELETE' });
+  release();
+  await (await probe).json();
+  assert.equal(first.status, 409);
+  assert.ok(requests[0]!.signal?.aborted);
+  const receipts = await readFile(join(store.dir(id), 'usage.jsonl'), 'utf8');
+  assert.equal(JSON.parse(receipts).cost_usd, 0.01);
+  assert.equal((await call(base, { method: 'DELETE' })).status, 200);
 });
 
 test('deleting a project stops its work and moves its directory to the trash, its workdir left as it is', async t => {
@@ -1589,7 +1708,6 @@ test('the words a role is writing reach the page as they come, the reply\'s in i
 
 test('the row stream shows a task asking once it has asked, while another task runs only commands', { timeout: 10_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-asking-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const project = store.create({ workdir: join(home, 'work'), request: 'Two things', backend: 'codex', model: null });
   Object.assign(project, { status: 'stopped', tasks: ['t1', 't2'].map(id => ({ id, title: `Task ${id}`, from: 'manager', objective: `Do ${id}`, status: 'open', holder: 'engineer', note: null })) });
@@ -1609,7 +1727,12 @@ test('the row stream shows a task asking once it has asked, while another task r
     return { callId: 'b', threadId: 'b', completed: false, error: 'Run cancelled.', model: 'x', usage: null, ms: 1, handoff: null };
   };
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
-  t.after(() => { ended.abort(); return served.close(); });
+  t.after(async () => {
+    ended.abort();
+    await served.close();
+    assert.ok(readEvents(store, project.id).some(event => event.type === 'call.end' && event.task === 't2' && !event.completed));
+  });
+  t.after(() => rm(home, { recursive: true, force: true }));
   const P = `${served.url}/api/projects/${project.id}`;
   const stream = frames(await fetch(`${P}/stream?view=rows&after=-1`, { signal: ended.signal }), frame =>
     (frame.rows as EventMsg[] ?? []).some(row => row.row_id === 'task-t1' && row.state === 'asking'));
