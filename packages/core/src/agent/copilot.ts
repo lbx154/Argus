@@ -45,7 +45,9 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   const consume = (event: Record<string, unknown>): (Step | null)[] => {
     if (event.agentId !== undefined) return []; // a subagent's
     const data = isJsonObject(event.data) ? event.data : {};
-    if (event.type === 'assistant.message') {
+    // A new session is named as it starts, so a turn cut off before its result keeps it, and what it spent.
+    if (event.type === 'session.start') threadId = typeof data.sessionId === 'string' ? data.sessionId : threadId;
+    else if (event.type === 'assistant.message') {
       last = data;
       const calls = Array.isArray(data.toolRequests) ? data.toolRequests.filter(isJsonObject) : [];
       // What it thought first, as copilot sums it up, then what it says and runs.

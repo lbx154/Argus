@@ -219,6 +219,18 @@ if (cli === 'codex') {
   }
   const thread = resumed || randomUUID();
   if (cli === 'pi') emit({ type: 'session', version: 3, id: thread, cwd: process.cwd() });
+  // Copilot names a new session as it starts.
+  if (cli === 'copilot' && !resumed) emit({ type: 'session.start', data: { sessionId: thread, producer: 'copilot-agent' } });
+  // The session's event log has a usage record per model request, a subagent's among them, as each ends.
+  const spend = () => {
+    const log = join(process.env.COPILOT_HOME || join(homedir(), '.copilot'), 'session-state', thread);
+    mkdirSync(log, { recursive: true });
+    const usage = { model: 'copilot-test', inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 100, outputTokens: 30,
+      reasoningTokens: 10, copilotUsage: { totalNanoAiu: 2_500_000_000 } };
+    appendFileSync(join(log, 'events.jsonl'), [{}, { agentId: 'sub-1' }].map(by => `${JSON.stringify({
+      type: 'session.usage_record', ...by, timestamp: new Date().toISOString(), data: { usage } })}\n`).join(''));
+  };
+  if (cli === 'copilot') spend();
   leave(scenario);
   if (scenario.hang) setInterval(() => {}, 1000);
   else {
@@ -227,13 +239,6 @@ if (cli === 'codex') {
     // Copilot and pi call the tool when there is a form and a tool to carry it, and otherwise end in prose.
     const called = typeof output === 'object' && tool ? output : undefined;
     if (cli === 'copilot') {
-      // The session's event log has a usage record per model request, a subagent's among them.
-      const log = join(process.env.COPILOT_HOME || join(homedir(), '.copilot'), 'session-state', thread);
-      mkdirSync(log, { recursive: true });
-      const usage = { model: 'copilot-test', inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 100, outputTokens: 30,
-        reasoningTokens: 10, copilotUsage: { totalNanoAiu: 2_500_000_000 } };
-      appendFileSync(join(log, 'events.jsonl'), [{}, { agentId: 'sub-1' }].map(by => `${JSON.stringify({
-        type: 'session.usage_record', ...by, timestamp: new Date().toISOString(), data: { usage } })}\n`).join(''));
       if (scenario.fail) {
         emit({ type: 'session.error', data: { errorType: 'rate_limit', message: scenario.fail } });
         emit({ type: 'result', sessionId: thread, exitCode: 1 });

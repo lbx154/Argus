@@ -242,6 +242,25 @@ for (const backend of BACKENDS) {
   });
 }
 
+test('copilot: a first turn cut off keeps its session and what it spent', { timeout: 30_000 }, async () => {
+  const server = createServer().listen(0, '127.0.0.1').unref();
+  await once(server, 'listening');
+  const controller = new AbortController();
+  const file = join(root, 'argus', 'usage-cut.jsonl');
+  const pending = call('copilot', { hang: (server.address() as AddressInfo).port }, { signal: controller.signal, usageFile: file });
+  const [job] = await once(server, 'connection') as [Socket];
+  job.unref().on('error', () => {}).resume();
+  controller.abort();
+  const cut = await pending;
+  assert.equal(cut.completed, false);
+  // The result event never came: the session is the one its start named, and its log says what it cost.
+  assert.ok(cut.threadId);
+  assert.equal(cut.usage?.cost_usd, 0.05);
+  assert.equal((JSON.parse(readFileSync(file, 'utf8')) as { cost_usd: number }).cost_usd, 0.05);
+  const next = await call('copilot', { output: handoff }, { resume: cut.threadId! });
+  assert.deepEqual([next.completed, next.threadId], [true, cut.threadId]);
+});
+
 // What a job started with `nohup … &` and one started with `setsid` noted in their files.
 const jobs = (): string[] => ['nohup', 'setsid'].map(how => {
   const file = join(work, `job-${how}.txt`);
