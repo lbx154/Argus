@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../src/store.js';
+import { launcher } from '../src/agent/sandbox.js';
 import { hostPort, serve } from '../src/serve/index.js';
 
 async function setup(t: test.TestContext, options: { host?: string; previewUrl?: string; token?: string } = {}) {
@@ -146,11 +147,17 @@ test('--preview-url rejects credentials, non-HTTP protocols, paths, queries and 
   }
 });
 
+/** A host with no provider installed still needs the Linux sandbox to start. */
+async function previewEnvironment(home: string): Promise<NodeJS.ProcessEnv> {
+  if (process.platform === 'linux') await symlink(launcher('bwrap')[0]!, join(home, 'bwrap'));
+  return { HOME: home, USERPROFILE: home, ARGUS_HOME: home, PATH: home, SystemRoot: process.env.SystemRoot };
+}
+
 test('the CLI accepts --preview-url and rejects that origin at the cockpit API, without a backend installed', { timeout: 15_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-cli-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cli = spawn(process.execPath, ['packages/core/dist/argus.mjs', '--port', '0', '--preview-url', 'https://js-trial1-*.argusbot.cn', '--web', home],
-    { env: { ...process.env, ARGUS_HOME: home, ARGUS_WEB_TOKEN: 'preview-test', PATH: '' } });
+    { env: { ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'preview-test' } });
   const ended = once(cli, 'exit');
   t.after(async () => { cli.kill(); await ended; });
   let output = '';
@@ -276,9 +283,10 @@ test('HTTP/1.0 probes without Host, and an empty Host, use the local socket; map
 test('invalid --preview-url CLI arguments all return the same format explanation', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-cli-invalid-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  const env = await previewEnvironment(home);
   for (const value of ['', 'https//*.example.com', '://bad', 'https://*.example.com:99999', 'https://*.example.com/path']) {
     const cli = spawnSync(process.execPath, ['packages/core/dist/argus.mjs', '--preview-url', value], {
-      env: { ...process.env, ARGUS_HOME: home, PATH: '' }, encoding: 'utf8',
+      env, encoding: 'utf8',
     });
     assert.equal(cli.status, 1);
     assert.match(cli.stderr, /--preview-url must be an HTTP\(S\) origin template with one \* in its first DNS label/);
