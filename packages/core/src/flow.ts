@@ -481,9 +481,12 @@ export class Flow {
 
   private async work(project: Project, task: Task): Promise<void> {
     const role = task.holder;
-    // The letters the turn reads: those on the task as it begins, and those put into it as it goes.
-    const taken = new Set(task.unread);
-    const turn = () => this.call(project, role, task, resumed => taskPrompt(project, task, resumed));
+    // A letter can restart the turn. Count what each prompt actually included, not only the first one's mail.
+    const taken = new Set<Note>();
+    const turn = () => this.call(project, role, task, resumed => {
+      for (const note of task.unread ?? []) taken.add(note);
+      return taskPrompt(project, task, resumed);
+    });
     const handoff = (await (role === 'reviewer' ? this.reviewTurn(task, turn) : turn()))?.handoff;
     if (!handoff) return;
     const unread = task.unread?.filter(note => !taken.has(note) && !this.steered.has(note)) ?? [];

@@ -1587,6 +1587,8 @@ test("a backend that cannot take a letter mid-turn gets the Planner's after a wh
   // The fake names a session by the requests made when its turn ends; the cut turn's session goes on.
   assert.match(engineers[2]!.resume ?? '', /^engineer-\d+$/);
   assert.match(engineers[2]!.prompt, /Freeze now: commit the contracts and hand over\./);
+  // The restarted Engineer read this supplement. A subsequent holder must not receive it as unread.
+  assert.doesNotMatch(requests.find(r => r.role === 'reviewer')!.prompt, /Freeze now: commit the contracts and hand over\./);
   assert.ok(events().some(event => event.type === 'letters.delivered' && event.task === 't2'));
   assert.deepEqual(project.failures ?? [], []);
   // The turn Argus ended for the letters is recorded as such, not as the CLI's SIGTERM failure.
