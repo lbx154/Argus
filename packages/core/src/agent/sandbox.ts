@@ -181,6 +181,8 @@ export function confine(argv: string[], request: AgentRequest, temp?: string): s
   const passed = args.filter(arg => isAbsolute(arg) && existsSync(arg)).map(real);
   const readable = outermost([
     ...SYSTEM, installRoot(executable), ...interpreter(executable), ...gitCommonDir(cwd), ...passed,
+    // Bundled skills run on Node even when a native CLI needs no interpreter and Node lives under HOME.
+    real(process.execPath),
     // The resolver file, where /etc/resolv.conf points outside /etc.
     ...[real('/etc/resolv.conf')].filter(target => target !== '/etc/resolv.conf' && isFile(target)),
   ]).filter(path => !given.some(dir => within(path, real(dir))));

@@ -121,6 +121,20 @@ test('under bubblewrap a turn writes the directories it is given to write only w
   assert.equal(argv[argv.indexOf('npm_config_cache') + 1], join(cache, 'npm'));
 });
 
+test('under bubblewrap a native CLI can run skills with Argus’s Node in a private home', { skip: process.platform !== 'linux' && 'Linux only' }, t => {
+  const original = process.execPath;
+  t.after(() => { process.execPath = original; });
+  const node = join(home, '.nvm', 'bin', 'node');
+  mkdirSync(join(home, '.nvm', 'bin'), { recursive: true });
+  writeFileSync(node, '');
+  process.execPath = node;
+  const argv = confine(['/bin/true'], {
+    backend: 'copilot', role: 'reviewer', form: 'review', prompt: '', cwd: work, access: 'read', callsDir: '', usageFile: '',
+  });
+  assert.equal(argv[argv.lastIndexOf(node) - 2], '--ro-bind-try');
+  assert.ok(!argv.includes(join(home, '.nvm')));
+});
+
 test('under bubblewrap codex reads the files its config names, however the config quotes them', { skip: process.platform !== 'linux' && 'Linux only' }, t => {
   const codexHome = join(root, 'codex-home');
   mkdirSync(join(root, 'catalog'), { recursive: true });
