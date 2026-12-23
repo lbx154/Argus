@@ -623,8 +623,8 @@ export class Flow {
   private readonly steered = new WeakSet<Note>();
   /** The sessions whose turn is under way, by key (project/task.role). */
   private readonly running = new Set<string>();
-  /** Sessions whose turn Argus ended to give them their letters: they go on at once. */
-  private readonly delivering = new Set<string>();
+  /** A letter timer belongs to the turn it was set for, even when the session continues. */
+  private readonly delivering = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Each project's letters a Manager turn is taking or will take, one entry for each. */
   private readonly handing = new Map<Project, Array<{ letter: ManagerLetter; done: Promise<unknown> }>>();
@@ -729,11 +729,10 @@ export class Flow {
     else if ((from === 'planner' || from === 'manager') && this.running.has(session)) this.deliverLater(project, task, note, session);
   }
 
-  /** Whether Argus ended this session's last turn to give it its letters; it hears so once. */
-  private delivered(session: string): boolean {
-    const was = this.delivering.has(session) && !this.running.has(session);
-    if (was) this.delivering.delete(session);
-    return was;
+  /** A turn that ended on its own must not leave its timer to cut off the next turn or hold the CLI open. */
+  private clearDelivery(session: string): boolean {
+    clearTimeout(this.delivering.get(session));
+    return this.delivering.delete(session);
   }
 
   /** A letter a turn under way could not take: if it is still unread after a while, the turn ends,
@@ -741,14 +740,14 @@ export class Flow {
   private deliverLater(project: Project, task: Task, note: Note, session: string): void {
     const { deliverLettersAfterMs: wait, signal } = this.options;
     if (wait === undefined || this.delivering.has(session)) return;
-    this.delivering.add(session);
-    void pause(wait, signal).then(async () => {
-      if (signal?.aborted || !this.delivering.has(session) || !this.running.has(session) || !task.unread?.includes(note) || !await this.callAgent.interrupt?.(session)) {
-        this.delivering.delete(session);
+    const timer = setTimeout(async () => {
+      if (signal?.aborted || !this.running.has(session) || !task.unread?.includes(note) || !await this.callAgent.interrupt?.(session)) {
+        if (this.delivering.get(session) === timer) this.delivering.delete(session);
         return;
       }
       this.record(project, { type: 'letters.delivered', task: task.id, role: task.holder, letters: task.unread.length });
-    });
+    }, wait);
+    this.delivering.set(session, timer);
   }
 
   /** An unread letter goes back to its writer; a Manager's waits until its current turn ends. */
@@ -821,8 +820,9 @@ export class Flow {
       const error = thrown instanceof Error ? thrown.message : String(thrown);
       this.record(project, { type: 'call.end', role, ...where, callId: '', threadId: null, completed: false, error, model: null, usage: null, ms: 0 });
       // A task withdrawn while its turn went on is over: nothing of the turn is taken or tried again.
+      const waiting = this.clearDelivery(session);
       if (task && task.status !== 'open') return null;
-      if (this.delivered(session)) return this.call(project, role, task, prompt, turn);
+      if (waiting) return this.call(project, role, task, prompt, turn);
       const again = await this.tryAgain(project, role, key, turn, error);
       if (again) return this.call(project, role, task, prompt, again);
       if (!signal?.aborted && !turn.look) this.fail(project, role, task, error);
@@ -830,8 +830,7 @@ export class Flow {
     }
     this.running.delete(session);
     const { callId, threadId, completed, error, model, usage, ms, handoff, unpaid, context } = result;
-    // A turn that ended by itself: the next one reads every letter waiting, so none is delivered by ending it.
-    if (completed) this.delivering.delete(session);
+    const waiting = this.clearDelivery(session);
     if (context !== undefined) (project.contexts ??= {})[key] = context;
     // What the turn changed of the team's library is kept, under its name, in the library's history.
     if (TURN[role].access === 'write') {
@@ -852,7 +851,7 @@ export class Flow {
       project.model = model;
     }
     // A turn Argus ended to give it its letters is no failure: its CLI's exit (a SIGTERM) is not recorded as one.
-    const forLetters = !completed && !signal?.aborted && this.delivering.has(session);
+    const forLetters = !completed && !signal?.aborted && waiting;
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
       ...forLetters ? { cut: 'letters' as const } : {} });
     if (task && task.status !== 'open') return null;
@@ -874,7 +873,7 @@ export class Flow {
       return result;
     }
     // A turn Argus ended to give it its letters goes on at once, in its session, with them.
-    if (!completed && !signal?.aborted && this.delivered(session)) return this.call(project, role, task, prompt, turn);
+    if (forLetters) return this.call(project, role, task, prompt, turn);
     // A turn that ended without its form goes back, in its session, saying why: some models end a turn on
     // a sentence about what they will do next. After a few, it is a failed turn.
     const nudged = turn.nudged ?? 0;

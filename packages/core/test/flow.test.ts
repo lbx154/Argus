@@ -1490,6 +1490,37 @@ test("a task's sessions do not follow it out of a deleted worktree: its next tur
   assert.deepEqual(project.moved ?? [], []);
 });
 
+test('a turn that finished before its letter timer cancels it instead of interrupting the next turn early', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = gate(), second = gate();
+  const { flow, id, requests, callAgent } = await setup(t, [
+    toEngineer,
+    { role: 'engineer', waits: first.shut, to: 'engineer', letter: 'Continue.' },
+    { role: 'manager', to: 'engineer', letter: 'Read A.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', waits: second.shut, cut: true },
+    { role: 'manager', to: 'engineer', letter: 'Read B.', tasks: [{ task: 't1', after: [] }] },
+    { role: 'engineer', to: 'manager', letter: 'Read both.' },
+    report,
+  ], undefined, { deliverLettersAfterMs: 100 });
+  let cuts = 0;
+  callAgent.interrupt = async () => { cuts++; second.open(); return true; };
+  await flow.say(id, 'Start.');
+  while (requests.length < 2) await tick();
+  await flow.say(id, 'A');
+  t.mock.timers.tick(50);
+  first.open();
+  while (requests.length < 4) await tick();
+  await flow.say(id, 'B');
+  t.mock.timers.tick(50);
+  await tick();
+  const early = cuts;
+  t.mock.timers.tick(50);
+  await tick();
+  second.open();
+  await flow.settled(id);
+  assert.deepEqual([early, cuts], [0, 1]);
+});
+
 test("a backend that cannot take a letter mid-turn gets the Planner's after a while: Argus ends the turn and it goes on in its session with it", async t => {
   // virtiofs on Copilot: t8's turn ran from 10:15 to 12:04 while the Planner's "freeze now" (11:04) and 22 other
   // letters waited unread, because Copilot cannot take a letter into a turn under way.
