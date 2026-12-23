@@ -91,7 +91,6 @@ test('shutdown refuses new work and requests waiting for an aborted flow to sett
 
 test('Runs records the new call time while the project run and another task continue', async t => {
   const home = mkdtempSync(join(tmpdir(), 'argus-map-call-clock-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
   const store = new Store(home);
   const project = store.create({ request: 'Continue the work.', workdir: home, backend: 'codex', model: null });
   const added = updates[2];
@@ -113,6 +112,7 @@ test('Runs records the new call time while the project run and another task cont
   };
   const runs = new Runs(store, callAgent, () => {});
   t.after(() => runs.stopAll());
+  t.after(() => rmSync(home, { recursive: true, force: true }));
   runs.resume(project.id);
   await engineerStarted;
   assert.equal(runs.live(project.id).since, 1000);

@@ -65,7 +65,6 @@ function agent(steps: Step[]): { callAgent: CallAgent; requests: AgentRequest[];
 
 async function setup(t: TestContext, steps: Step[], token?: string) {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const web = join(home, 'web');
   await mkdir(join(web, 'assets'), { recursive: true });
   await writeFile(join(web, 'index.html'), '<!doctype html><title>Argus</title><script type="module" crossorigin src="/assets/app-1.js"></script>');
@@ -74,6 +73,7 @@ async function setup(t: TestContext, steps: Step[], token?: string) {
   const { callAgent, requests, closed } = agent(steps);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web, ...(token ? { token } : {}) });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   const headers = token ? { authorization: `Bearer ${token}` } : {};
   const call = (path: string, init: RequestInit = {}) => fetch(served.url + path, { ...init, headers: { ...headers, ...init.headers } });
   const get = async <T = Record<string, unknown>>(path: string): Promise<T> => {
@@ -796,7 +796,6 @@ test('a failed review holds up its task and leaves its sessions running, the Eng
 
 test('work a shutdown cut off goes on when Argus starts again; what the operator stopped stays stopped', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const task = { id: 't1', title: 'Summarize the CSV.', from: 'manager' as const, objective: brief, status: 'open' as const, holder: 'engineer' as const, note: null };
   const [cut, stopped] = [0, 1].map(() => store.create({ workdir: '', request: 'Summarize data.csv', backend: 'codex', model: null }));
@@ -805,13 +804,13 @@ test('work a shutdown cut off goes on when Argus starts again; what the operator
   const { callAgent, requests } = agent([{ role: 'engineer', to: 'manager', letter: 'report.md written' }, { role: 'manager', to: 'operator', letter: 'Done.' }]);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   await eventually(async () => store.load(cut!.id).status, status => status === 'idle');
   assert.deepEqual([requests.map(request => request.role), store.load(stopped!.id).status], [['engineer', 'manager'], 'stopped']);
 });
 
 test("a reply a shutdown cut off on a resting project is given when Argus starts again", async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-serve-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const project = store.create({ workdir: '', request: 'What is in data.csv?', backend: 'codex', model: null });
   store.append(project.id, { type: 'message', from: 'operator', text: 'What is in data.csv?', request_id: 'r1' });
@@ -819,6 +818,7 @@ test("a reply a shutdown cut off on a resting project is given when Argus starts
   const { callAgent, requests } = agent([{ role: 'manager', to: 'operator', letter: 'Three columns.' }]);
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   await eventually(async () => store.load(project.id).forManager ?? [], letters => letters.length === 0);
   assert.deepEqual([requests.map(request => request.role), store.load(project.id).status], [['manager'], 'idle']);
 });
@@ -1617,7 +1617,6 @@ test('the words a role is writing reach the page as they come, the reply\'s in i
 
 test('the row stream shows a task asking once it has asked, while another task runs only commands', { timeout: 10_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-asking-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
   const project = store.create({ workdir: join(home, 'work'), request: 'Two things', backend: 'codex', model: null });
   Object.assign(project, { status: 'stopped', tasks: ['t1', 't2'].map(id => ({ id, title: `Task ${id}`, from: 'manager', objective: `Do ${id}`, status: 'open', holder: 'engineer', note: null })) });
@@ -1637,7 +1636,12 @@ test('the row stream shows a task asking once it has asked, while another task r
     return { callId: 'b', threadId: 'b', completed: false, error: 'Run cancelled.', model: 'x', usage: null, ms: 1, handoff: null };
   };
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web: home });
-  t.after(() => { ended.abort(); return served.close(); });
+  t.after(async () => {
+    ended.abort();
+    await served.close();
+    assert.ok(readEvents(store, project.id).some(event => event.type === 'call.end' && event.task === 't2' && !event.completed));
+  });
+  t.after(() => rm(home, { recursive: true, force: true }));
   const P = `${served.url}/api/projects/${project.id}`;
   const stream = frames(await fetch(`${P}/stream?view=rows&after=-1`, { signal: ended.signal }), frame =>
     (frame.rows as EventMsg[] ?? []).some(row => row.row_id === 'task-t1' && row.state === 'asking'));

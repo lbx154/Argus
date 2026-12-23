@@ -11,7 +11,6 @@ import { repeating, untilEvery, untilNext } from '../src/serve/repeat.js';
 
 async function setup(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), 'argus-chief-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const web = join(home, 'web');
   await mkdir(web);
   await writeFile(join(web, 'manifest.webmanifest'), '{"name":"Argus"}');
@@ -27,6 +26,7 @@ async function setup(t: TestContext) {
   store.chief({ backend: 'codex', model: null });
   const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web });
   t.after(() => served.close());
+  t.after(() => rm(home, { recursive: true, force: true }));
   const send = (method: string, path: string, body?: unknown) =>
     fetch(served.url + path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
   const rows = async () => (await (await fetch(served.url + '/api/projects')).json() as { projects: ProjectRow[] }).projects;
