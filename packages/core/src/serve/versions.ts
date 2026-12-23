@@ -29,8 +29,10 @@ export function versions(store: Store, project: (id: string) => Project): [strin
     if (text === null) throw new HttpError(422, 'Only text results can be edited; other files can still be revised in conversation.', 'text_only');
     return text;
   };
+  // A complete final object is already an edition even if its newline was lost.
+  // The next append will terminate it, so check its version before accepting a save.
   const editions = (id: string, source: string): Edition[] =>
-    (jsonLines(join(store.dir(id), 'editions.jsonl')).rows as unknown as Edition[]).filter(row => row.kind === 'artifact' && row.source === source);
+    (jsonLines(join(store.dir(id), 'editions.jsonl'), 0, true).rows as unknown as Edition[]).filter(row => row.kind === 'artifact' && row.source === source);
   return [
     ['GET', EDITIONS, ({ params: [id], url }) => {
       const work = project(id!);

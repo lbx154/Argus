@@ -68,7 +68,7 @@ function delivered({ letter, open = [], snapshots, title, ts }: Extract<Recorded
 /** The JSON lines of a file from byte `from` on, and the byte after the last of them, where the
  * next read starts: a line not yet ended waits for it. A line cut short (a full disk, a killed
  * process) is left out rather than failing every read. */
-export function jsonLines(path: string, from = 0): { rows: Record<string, unknown>[]; end: number; damaged?: true } {
+export function jsonLines(path: string, from = 0, includeLast = false): { rows: Record<string, unknown>[]; end: number; damaged?: true } {
   let bytes: Buffer;
   try {
     const file = openSync(path, 'r');
@@ -77,7 +77,7 @@ export function jsonLines(path: string, from = 0): { rows: Record<string, unknow
       bytes = bytes.subarray(0, readSync(file, bytes, 0, bytes.length, from));
     } finally { closeSync(file); }
   } catch { return { rows: [], end: from }; }
-  const ended = bytes.lastIndexOf('\n') + 1;
+  const ended = includeLast ? bytes.length : bytes.lastIndexOf('\n') + 1;
   const rows: Record<string, unknown>[] = [];
   let damaged = false;
   for (const line of bytes.toString('utf8', 0, ended).split('\n')) {
