@@ -52,6 +52,8 @@ export interface AgentRequest {
   callsDir: string;
   usageFile: string;
   signal?: AbortSignal;
+  /** Recheck the project's accounting hold before retrying a busy backend session. */
+  canRetry?: () => boolean;
   /** The session's letterbox, where it writes letters as its turn goes on (ARGUS_LETTERS). */
   letters?: string;
   /** Variables the turn's commands get beyond the backend's own: those installed packs' setups wrote. */

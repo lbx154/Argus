@@ -854,6 +854,7 @@ export class Flow {
         .flatMap(other => other !== task && typeof other.place === 'object' ? [other.place.dir] : []);
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
+        canRetry: () => !usageHeld(project) && project.status !== 'stopped' && (!task || task.status === 'open'),
         prompt: turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false)) : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : told ? reinstructed(standing, prompt(true)) : prompt(resume !== undefined),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
         readDirs: [project.chief ? join(this.store.home, 'projects') : dir, SKILLS, packsHome(this.store.home), ...TURN[role].access === 'write' ? [] : ready], writeDirs: [skillsHome(this.store.home), wikiHome(this.store.home), toolsHome(this.store.home), ...own ? [project.workdir] : [], ...TURN[role].access === 'write' ? ready : []],
@@ -909,7 +910,7 @@ export class Flow {
     }
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
       ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {} });
-    if (usageWriteFailed) return null;
+    if (usageWriteFailed || usageHeld(project) && !handoff) return null;
     if (task && task.status !== 'open') return null;
     if (handoff) {
       const { to, letters, tasks } = handoff;
@@ -960,7 +961,7 @@ export class Flow {
     if (wait === undefined || role === 'manager' || turn.look || signal?.aborted) return null;
     if (turn.afresh !== undefined || (turn.retried && !project.sessions[key])) return null;
     await pause(wait, signal);
-    if (signal?.aborted || project.status === 'stopped') return null;
+    if (signal?.aborted || project.status === 'stopped' || usageHeld(project)) return null;
     if (!turn.retried) return { ...turn, retried: true };
     delete project.sessions[key];
     this.store.save(project);

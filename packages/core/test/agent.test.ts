@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -424,6 +424,28 @@ test('copilot: delivering a letter waits for an ongoing patch to finish writing'
   assert.equal(result.completed, false);
   assert.equal(readFileSync(file, 'utf8'), 'revised');
   assert.match(readFileSync(join(root, 'argus', 'calls', `${result.callId}.jsonl`), 'utf8'), /tool\.execution_complete/);
+});
+
+for (const reason of ['stop', 'accounting hold']) test(`copilot: ${reason} during the session-lock wait prevents a second launch`, async t => {
+  const cwd = mkdtempSync(join(root, 'busy-'));
+  const callsDir = join(root, 'argus', `busy-${reason}`);
+  const controller = new AbortController();
+  let allowed = true;
+  const delay = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 3000) {
+      if (reason === 'stop') controller.abort();
+      else allowed = false;
+      return delay(callback, 0);
+    }
+    return delay(callback, ms, ...args);
+  });
+  const result = await call('copilot', { output: handoff }, {
+    cwd, callsDir, resume: 'busy', signal: controller.signal, canRetry: () => allowed,
+  });
+  assert.equal(readdirSync(callsDir).filter(file => file.endsWith('.jsonl')).length, 1);
+  assert.match(result.error ?? '', /Session ownership handshake/);
+  assert.equal(result.completed, false);
 });
 
 test('copilot: a session still held is retried even when stderr follows the failed result', { timeout: 30_000 }, async () => {

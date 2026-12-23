@@ -188,6 +188,7 @@ export const callAgent: CallAgent = Object.assign(async (request: AgentRequest):
     const result = await once(request);
     if (result.completed || result.usageWriteFailed || tries >= 10 || request.signal?.aborted || !HELD.test(result.error ?? '')) return result;
     await new Promise(resolve => setTimeout(resolve, 3000));
+    if (request.signal?.aborted || request.canRetry?.() === false) return result;
   }
 }, {
   /** Ends every CLI kept under a key that starts with `prefix`, and all they started. */

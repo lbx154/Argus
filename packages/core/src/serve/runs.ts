@@ -47,7 +47,7 @@ export class Runs {
   async standalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
     const project = this.store.load(id);
     if (usageHeld(project)) throw new Error(project.error ?? 'Check the failed usage write before resuming.');
-    const result = await this.callAgent(request);
+    const result = await this.callAgent({ ...request, canRetry: () => !this.closing && !usageHeld(this.store.load(id)) });
     if (result.usageWriteFailed) {
       const { callId, threadId, model, usage, ms } = result;
       const error = result.error ?? 'Could not record usage. Check storage before resuming.';
