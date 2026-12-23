@@ -245,6 +245,16 @@ test('recovery at the same URL retains the React document and unsent draft', asy
   await expect(page.locator('#splash')).toBeHidden();
 });
 
+test('a Linux startup failure shows sandbox recovery and its risk in the launcher', async ({ page }) => {
+  await launch(page, true);
+  const detail = 'Install the bubblewrap package and make bwrap available on PATH.\nFor trusted work only, --allow-unsandboxed permits this launch with no file or process isolation for roles.';
+  await page.evaluate(text => (window as any).desktopTest.emit({
+    state: 'error', message: '本地后端启动失败', detail: text,
+  }), detail);
+  await expect(page.locator('#detail')).toBeVisible();
+  await expect(page.locator('#detail')).toHaveText(detail);
+});
+
 test('links in a startup error open in the system browser', async ({ page }) => {
   await launch(page, true);
   await page.evaluate(() => (window as any).desktopTest.emit({

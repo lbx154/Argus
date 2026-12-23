@@ -227,18 +227,25 @@ impl BackendSupervisor {
                 }
             });
         }
-        if let Some(stderr) = child.stderr.take() {
+        let stderr_reader = child.stderr.take().map(|stderr| {
             let supervisor = Arc::clone(self);
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     supervisor.append_log(&line);
                 }
-            });
-        }
+            })
+        });
         let supervisor = Arc::clone(self);
         tokio::spawn(async move {
             let code = child.wait().await.ok().and_then(|status| status.code());
+            // A failed Linux probe can exit before the reader has delivered its
+            // diagnostic. Include the instructions in the launcher's error detail.
+            if cfg!(target_os = "linux") && supervisor.runtime().status.state == BackendState::Starting {
+                if let Some(reader) = stderr_reader {
+                    let _ = reader.await;
+                }
+            }
             supervisor.exited(generation, code);
         });
         Ok(())
@@ -422,6 +429,23 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core/dist/argus.mjs");
         assert!(script.is_file(), "missing staged Argus at {}", script.display());
         assert!(fs::read(script).unwrap() == fs::read(source).unwrap(), "the staged core differs from the build");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn missing_bubblewrap_reports_recovery_before_opening_desktop_state() {
+        let node = find_node(None).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let settings = DesktopSettings { port: 0, token: "desktop-test-token".into(), ..Default::default() };
+        let mut command = argus_command(&node, &shipped_argus(), None, &settings, home.path()).unwrap();
+        command.env("PATH", home.path()).env_remove("ARGUS_ALLOW_UNSANDBOXED");
+        let output = timeout(Duration::from_secs(30), command.output()).await.unwrap().unwrap();
+        let detail = redact_sensitive_text(&String::from_utf8_lossy(&output.stderr));
+        assert!(!output.status.success());
+        assert!(detail.contains("Install the bubblewrap package"));
+        assert!(detail.contains("--allow-unsandboxed"));
+        assert!(detail.contains("no file or process isolation"));
+        assert!(!home.path().join("projects").exists());
     }
 
     #[tokio::test]
