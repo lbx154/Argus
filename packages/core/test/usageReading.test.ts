@@ -138,6 +138,26 @@ test('invalid numeric fields cannot break every project listing or erase the oth
   assert.ok(fs.readFileSync(file, 'utf8').includes(damage));
 });
 
+for (const field of ['tokens', 'price']) test(`usage remains readable when valid rows overflow the combined ${field}`, t => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'argus-usage-sum-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const p = store.create({ workdir: home, request: '', backend: 'codex', model: null });
+  const path = join(store.dir(p.id), 'usage.jsonl');
+  const live = { since: null, calls: [], requests: [] };
+  const row = { role: 'manager', cost_usd: field === 'price' ? 1e308 : 0.25,
+    tokens: { input_tokens: field === 'tokens' ? Number.MAX_SAFE_INTEGER : 5 } };
+  fs.writeFileSync(path, JSON.stringify(row) + '\n');
+  assert.equal(projectRow(store, p, live).spend_status, 'priced');
+  fs.appendFileSync(path, JSON.stringify(row) + '\n');
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const summary = snapshot(store, p, live).usage_summary!;
+    assert.deepEqual([summary.pricing_status, summary.call_count, summary.partial_calls], ['partial', 2, 1]);
+    assert.equal(summary.cost_usd, field === 'price' ? 1e308 : 0.5);
+    assert.equal(summary.input_tokens, field === 'tokens' ? Number.MAX_SAFE_INTEGER : 10);
+  }
+});
+
 test('unpriced-only usage keeps the unknown cost and zero-cost calls remain priced', t => {
   const home = fs.mkdtempSync(join(tmpdir(), 'argus-unpriced-reading-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

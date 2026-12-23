@@ -236,21 +236,30 @@ interface UsageLines { rows: Record<string, unknown>[]; damaged?: true }
 function usage({ rows, damaged }: UsageLines, calls: Live['calls'] = [], now = 0): ProjectUsageSummary {
   const grouped = { by_role: new Map<string | null, UsageSummaryRecord[]>(), by_model: new Map<string | null, UsageSummaryRecord[]>(), by_date: new Map<string | null, UsageSummaryRecord[]>() };
   const intervals: Array<[number, number]> = [];
+  const totals = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 };
   let missing = 0;
   const records = rows.map(row => {
     // A damaged field in one receipt must not hide other projects, or lose a valid price.
     const tokens = isJsonObject(row.tokens) ? row.tokens : {};
     let partial = row.tokens != null && !isJsonObject(row.tokens);
-    const amount = (value: unknown, count = false): number | null => {
+    const amount = (key: keyof typeof totals): number | null => {
+      const value = key === 'cost_usd' ? row.cost_usd : tokens[key];
       if (value == null) return null;
-      if (typeof value === 'number' && value >= 0 && (count ? Number.isSafeInteger(value) : Number.isFinite(value))) return value;
+      // Two valid rows can still overflow an aggregate. Keep all other fields.
+      if (typeof value === 'number' && value >= 0) {
+        const sum = totals[key] + value;
+        if (key === 'cost_usd' ? Number.isFinite(sum) : Number.isSafeInteger(value) && Number.isSafeInteger(sum)) {
+          totals[key] = sum;
+          return value;
+        }
+      }
       partial = true;
       return null;
     };
-    const cost = amount(row.cost_usd);
+    const cost = amount('cost_usd');
     const record: UsageSummaryRecord = {
-      input_tokens: amount(tokens.input_tokens, true), cached_input_tokens: amount(tokens.cached_input_tokens, true), cache_write_tokens: null,
-      output_tokens: amount(tokens.output_tokens, true), reasoning_output_tokens: amount(tokens.reasoning_output_tokens, true), total_nano_aiu: null,
+      input_tokens: amount('input_tokens'), cached_input_tokens: amount('cached_input_tokens'), cache_write_tokens: null,
+      output_tokens: amount('output_tokens'), reasoning_output_tokens: amount('reasoning_output_tokens'), total_nano_aiu: null,
       cost_usd: cost, pricing_status: partial ? 'partial' : cost === null ? 'unpriced' : 'priced', premium_requests: null, premium_request_cost_usd: null,
     };
     const date = typeof row.ts === 'number' && Number.isFinite(row.ts) ? new Date(row.ts * 1000) : new Date(NaN);
