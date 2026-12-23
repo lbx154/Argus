@@ -84,11 +84,17 @@ store's rules and records the request in `$ARGUS_HOME/contributions/<name>.json`
 (argus-hosting) opens one to `Argus-AiTeam/argus-verticals` from it and writes back the pull request's `url` or an `error`;
 the pack joins the store once the maintainers merge it.
 
-**Sandbox.** Linux requires working bubblewrap (`bwrap`). Before opening projects, Argus
+**Sandbox.** Linux requires working bubblewrap (`bwrap`) by default. Before opening projects, Argus
 checks that Node starts in the sandbox and reports an error if the check fails or times out
 after ten seconds. System directories are read-only. Only the Engineer can edit project
 files. Each workspace has a private home with the selected CLI's login and settings.
 On macOS and Windows, Argus uses the backend's own sandbox or permission settings where available.
+
+**Linux upgrade from 0.4.1.** A failed probe stops startup, including in a container or
+on the Linux desktop. Install bubblewrap and check that the host permits user namespaces.
+For trusted projects only, `argus --allow-unsandboxed` or `ARGUS_ALLOW_UNSANDBOXED=1 argus`
+permits this launch after a failed probe. **Argus then provides no file or process isolation
+for roles, including resumed work.** A successful probe always enables bubblewrap.
 
 **Backends:** `OpenAI Codex CLI` · `Claude Code` · `GitHub Copilot CLI` · `Pi`
 

@@ -452,9 +452,15 @@ selected in task letters, including results awaiting review; card results wait f
 closure and the Manager's primary selection. The page uses the detail's paths for the file viewer and the first result image,
 and displays the original letters without inferring a verdict from their text.
 
-Linux requires `bwrap`. A single asynchronous probe runs the same Node executable under the
-role's namespaces, with a ten-second deadline. A failed probe prevents startup and role
-launches. In the sandbox `/run/argus/bin/node` is a read-only bind of that executable and
+Linux requires `bwrap` by default. A single asynchronous probe runs the same Node executable
+under the role's namespaces, with a ten-second deadline. Before opening state, the CLI reads
+`--allow-unsandboxed` or `ARGUS_ALLOW_UNSANDBOXED=1` from its invocation. Only a failed probe
+can activate that permission. The choice is never loaded from a project, skill, or saved
+credentials. An active exception is reported in the terminal, authenticated runtime metadata,
+Settings and role instructions. It gives roles no Argus file or process isolation.
+The permission variable is removed before starting backend CLIs.
+
+In the sandbox `/run/argus/bin/node` is a read-only bind of that executable and
 its directory comes first on PATH. The CLI runs under bubblewrap with system directories
 read-only, the workdir and the task's write directories writable for the Engineer (the Manager, Planner and
 Reviewer read it only), a private home per workdir
