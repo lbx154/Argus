@@ -20,6 +20,8 @@ interface Active { flow: Flow; controller: AbortController; since: number; calls
  * knows of it with none: its record edited, a message request begun or ended, its run over. */
 export class Runs {
   private readonly active = new Map<string, Active>();
+  /** A failed run may have scheduled a Manager look. Its old state is never reused. */
+  private readonly reviews = new Map<string, Flow>();
   private closing = false;
   /** Message requests whose Manager turn has not ended, by project. */
   private readonly requests = new Map<string, Set<string>>();
@@ -55,6 +57,7 @@ export class Runs {
 
   /** Stop the work and interrupt every call under way; only the operator starts it again. */
   stop(id: string): void {
+    this.cancelReview(id);
     const active = this.active.get(id);
     if (active) {
       active.flow.stop(id);
@@ -70,6 +73,7 @@ export class Runs {
   /** Interrupt every project's calls, wait until the work has wound down and written its record, and end every session. */
   async stopAll(): Promise<void> {
     this.closing = true;
+    for (const id of this.reviews.keys()) this.cancelReview(id);
     const active = [...this.active.values()];
     for (const { controller } of active) controller.abort();
     await Promise.all(active.map(({ settled }) => settled));
@@ -126,6 +130,11 @@ export class Runs {
     }
   }
 
+  private cancelReview(id: string): void {
+    this.reviews.get(id)?.cancelReview(id);
+    this.reviews.delete(id);
+  }
+
   /** `act` on the project's flow: the one under way, or a new one, once a stopped one has wound down. */
   private async start<T>(id: string, act: (flow: Flow) => T): Promise<T> {
     let active = this.active.get(id);
@@ -136,6 +145,7 @@ export class Runs {
     // A request can have arrived before shutdown and still be waiting for a stopped run.
     if (this.closing) throw new Error('Argus is shutting down. Send the request again after restart.');
     if (active) return act(active.flow);
+    this.cancelReview(id);
     const controller = new AbortController();
     const calls: Live['calls'] = [];
     const flow = new Flow(this.store, this.callAgent, {
@@ -147,6 +157,10 @@ export class Runs {
       // The Manager looks at how the team works every two hours of work, or every $50 spent, whichever comes first.
       reviewEveryMs: 2 * 3_600_000,
       reviewEveryUsd: 50,
+      onTimedReview: look => {
+        if (this.active.get(id)?.flow !== flow && this.reviews.get(id) !== flow) return;
+        void this.start(id, look).catch(error => log(id, error));
+      },
       ...process.env.ARGUS_GIT_CREDENTIAL_HELPER ? { gitCredentialHelper: process.env.ARGUS_GIT_CREDENTIAL_HELPER } : {},
       signal: controller.signal,
       onEvent: event => {
@@ -166,6 +180,8 @@ export class Runs {
     } finally {
       entry.settled = flow.settled(id).then(project => project.status, (error: unknown) => log(id, error)).then(status => {
         this.active.delete(id);
+        if (!this.closing && status === 'failed' && flow.pendingReview(id)) this.reviews.set(id, flow);
+        else flow.cancelReview(id);
         this.changed(id);
         // A project at rest keeps no CLI running, unless a question or a failure waits in a session:
         // what the failed task left running in the background runs on till the task closes.

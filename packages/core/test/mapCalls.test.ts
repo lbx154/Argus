@@ -54,6 +54,55 @@ test('snapshot joins a live raw request to its map card, including a clarificati
   assert.deepEqual(snapshot(store, second, resting).daemon.calls, []);
 });
 
+for (const action of ['resume', 'stop', 'close', 'accounting hold', 'review']) {
+  test(`a failed run's two-hour review respects the current owner after ${action}`, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'argus-timed-review-'));
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+    const store = new Store(home);
+    const { id } = store.create({ request: '', workdir: '', backend: 'codex', model: null });
+    const prompts: string[] = [];
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    const runs = new Runs(store, async request => {
+      prompts.push(request.prompt);
+      if (prompts.length === 1) throw new Error('offline');
+      if (action === 'review') await held;
+      return { callId: 'after', threadId: 'after', completed: true, error: null, model: null, usage: null, ms: 1,
+        handoff: { form: 'manager', to: 'operator', letters: ['Received.'] } };
+    }, () => {});
+    t.after(async () => { finish(); await runs.stopAll(); rmSync(home, { recursive: true, force: true }); });
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await runs.message(id, 'Start', 'first', () => {});
+    await tick();
+    assert.equal(runs.live(id).since, null);
+    assert.equal(store.load(id).status, 'failed');
+    runs.edit(id, project => {
+      project.name = 'Edited while resting';
+      project.sessions.planner = 'new-session';
+      if (action === 'accounting hold') project.failures!.push({ role: 'planner', task: null, error: 'ENOSPC', usageWriteFailed: true });
+    });
+    if (action === 'resume') runs.resume(id);
+    if (action === 'stop') runs.stop(id);
+    if (action === 'close') await runs.stopAll();
+    await tick();
+    t.mock.timers.tick(2 * 3_600_000);
+    await tick();
+    if (action === 'review') {
+      assert.match(prompts[1] ?? '', /a look at how the team works/);
+      assert.notEqual(runs.live(id).since, null);
+      assert.equal(runs.live(id).calls.length, 1);
+      finish();
+      await tick();
+    }
+    const current = store.load(id);
+    assert.equal(prompts.length, action === 'resume' || action === 'review' ? 2 : 1);
+    assert.equal(current.name, 'Edited while resting');
+    assert.equal(current.sessions.planner, 'new-session');
+    if (action === 'resume') assert.deepEqual([current.status, current.forManager, current.sessions.manager], ['idle', [], 'after']);
+    if (action === 'accounting hold') assert.ok(current.failures?.some(failure => failure.usageWriteFailed));
+  });
+}
+
 test('shutdown refuses new work and requests waiting for an aborted flow to settle', async t => {
   const home = mkdtempSync(join(tmpdir(), 'argus-shutdown-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

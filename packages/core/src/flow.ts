@@ -60,6 +60,8 @@ export interface FlowOptions {
    * work (the pace, what Reviewers sent back, what the operator said) and asks what should change. Unset, never. */
   reviewEveryMs?: number;
   reviewEveryUsd?: number;
+  /** A server must run even a delayed look under the project's current owner. */
+  onTimedReview?: (review: (flow: Flow) => void) => void;
 }
 
 /** What Argus gathers for the Manager's next look at how the team works. */
@@ -155,11 +157,27 @@ export class Flow {
       const taken = watch;
       taken.timer = setTimeout(() => {
         taken.timer = undefined;
-        if (this.watching.get(project.id) === taken && (this.going(project) || this.heldUp(project))) this.review(project, taken);
+        if (this.watching.get(project.id) !== taken || this.options.signal?.aborted) return;
+        const look = (flow: Flow): void => {
+          const current = flow.project(project.id);
+          if (flow.going(current) || flow.heldUp(current)) flow.review(current, taken);
+        };
+        if (this.options.onTimedReview) this.options.onTimedReview(look);
+        else look(this);
       }, Math.max(0, taken.since + every - Date.now()));
       taken.timer.unref?.();
     }
     return watch;
+  }
+
+  /** A held project can keep a timed look until it is stopped or a new run takes over. */
+  pendingReview(id: string): boolean {
+    return this.watching.get(id)?.timer !== undefined && this.heldUp(this.project(id));
+  }
+
+  cancelReview(id: string): void {
+    clearTimeout(this.watching.get(id)?.timer);
+    this.watching.delete(id);
   }
 
   /** Each event adds to the measures; the work at rest ends them, and its next start begins them again. */
@@ -168,8 +186,7 @@ export class Flow {
     if (reviewEveryMs === undefined && reviewEveryUsd === undefined) return;
     // Held-up work is not at rest: the Manager, who may send it on, keeps getting its look.
     if (event.type === 'status' && event.status !== 'working' && event.status !== 'failed') {
-      clearTimeout(this.watching.get(project.id)?.timer);
-      this.watching.delete(project.id);
+      this.cancelReview(project.id);
       return;
     }
     if (project.status !== 'working' && !(event.type === 'message' && event.from === 'operator')) return;
