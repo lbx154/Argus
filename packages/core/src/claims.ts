@@ -61,10 +61,16 @@ function read(root: string, path: string): string | undefined {
     const requested = resolve(realpathSync.native(root), path);
     // An absolute input can use the spelling of the mount, but its name within it must still match.
     if (file.file !== requested && relative(root, requested).split(sep).join('/') !== file.path) return;
+    const expected = lstatSync(file.file, { bigint: true });
+    if (!expected.isFile()) return;
     const fd = openSync(file.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024 || stat.ino !== file.stat.ino || stat.dev !== file.stat.dev) return;
+      const stat = fstatSync(fd, { bigint: true });
+      // Older libuv versions report the full Windows volume serial by path and its low 32 bits by handle.
+      const sameDevice = stat.dev === expected.dev
+        || (process.platform === 'win32' && stat.dev === BigInt.asUintN(32, expected.dev));
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size > 4n * 1024n * 1024n || stat.ino !== expected.ino || !sameDevice
+        || realpathSync.native(file.file) !== file.file) return;
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
     } finally { closeSync(fd); }
   } catch { return undefined; }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -121,6 +121,11 @@ test('source names respect the read mounts and never follow aliases', t => {
   captureInput(claim, [workdir]);
   assert.equal(claim.input, undefined);
   claim.source = join(workdir, 'input.txt');
+  const hardLink = join(workdir, 'hard-link');
+  linkSync(claim.source, hardLink);
+  captureInput(claim, [workdir]);
+  assert.equal(claim.input, undefined);
+  rmSync(hardLink);
   captureInput(claim, []);
   assert.equal(claim.input, undefined);
   captureInput(claim, [workdir]);
