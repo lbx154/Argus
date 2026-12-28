@@ -29,13 +29,13 @@ const CJK = /[\u3400-\u9fff]/;
 const WORDS = {
   en: { title: 'Where the work stands', rebuilt: (at: string) => `Rebuilt by Argus from its record at ${at} UTC; nobody edits it.`, request: 'Request', spent: 'Spent',
     tasks: 'Tasks', head: '| Task | Title | State | Ran | Cost | Last word |', open: (holder: string) => `open, with the ${holder}`,
-    waiting: (ids: string) => `open, waits for ${ids}`, closed: 'closed',
+    waiting: (ids: string) => `open, waits for ${ids}`, closed: 'closed', established: 'established', unestablished: 'not established',
     said: 'Latest from each role', commits: 'Latest commits', to: 'to', min: 'min', h: 'h',
     total: 'In all', left: 'Worktrees closed tasks left', leftWhy: 'Each is a full copy of the workspace that its task did not delete. Its task is closed, so it stays on the disk until someone deletes it (`git worktree remove <folder>`, run in the workspace).',
     roles: { manager: 'Manager', planner: 'Planner', engineer: 'Engineer', reviewer: 'Reviewer', operator: 'operator' } },
   zh: { title: '工作进展', rebuilt: (at: string) => `Argus 根据记录于 ${at} UTC 重建，没有人手工编辑。`, request: '请求', spent: '已花费',
     tasks: '任务', head: '| 任务 | 标题 | 状态 | 已跑 | 花费 | 最后一句 |', open: (holder: string) => `进行中，在${holder}手里`,
-    waiting: (ids: string) => `等待 ${ids}`, closed: '已关闭',
+    waiting: (ids: string) => `等待 ${ids}`, closed: '已关闭', established: '已确立', unestablished: '未确立',
     said: '各角色最近说的话', commits: '最近的提交', to: '给', min: '分钟', h: '小时',
     total: '合计', left: '已关闭任务留下的工作树', leftWhy: '每个都是工作区的一份完整拷贝，任务没有删。任务已经关闭，所以它会一直占着磁盘，直到有人删掉它（在工作区里运行 `git worktree remove <目录>`）。',
     roles: { manager: '经理', planner: '规划者', engineer: '工程师', reviewer: '审查员', operator: '操作者' } },
@@ -68,7 +68,7 @@ const hours = (from: string, to: string, words: typeof WORDS[keyof typeof WORDS]
 
 /** The worktrees of closed tasks that are still on the disk: their tasks can no longer delete them. */
 const leftBy = (project: Project): { id: string; dir: string }[] => project.tasks.flatMap(task =>
-  task.status === 'closed' && typeof task.place === 'object' && existsSync(task.place.dir) ? [{ id: task.id, dir: task.place.dir }] : []);
+  task.status !== 'open' && typeof task.place === 'object' && existsSync(task.place.dir) ? [{ id: task.id, dir: task.place.dir }] : []);
 
 /** What a folder holds on the disk, in bytes, read without holding up the work; what cannot be read counts nothing. */
 async function sizeOf(dir: string): Promise<number> {
@@ -97,11 +97,12 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     const waits = task.status === 'open' ? (task.after ?? []).filter(id => openIds.has(id)) : [];
     const started = board.started.get(task.id) ?? (!waits.length && board.cost.has(task.id) ? board.opened.get(task.id) : undefined);
     const closed = board.closed.get(task.id);
-    const state = task.status !== 'open' ? words.closed : waits.length ? words.waiting(waits.join(', ')) : words.open(words.roles[task.holder]);
+    const ended = !task.claim ? words.closed : task.status === 'closed' ? words.established : words.unestablished;
+    const state = task.status !== 'open' ? ended : waits.length ? words.waiting(waits.join(', ')) : words.open(words.roles[task.holder]);
     return `| ${task.id} | ${cell(line(cleanTitle(task)))} | ${state} | ${started ? hours(started, closed ?? now, words) : ''} | $${(board.cost.get(task.id) ?? 0).toFixed(1)} | ${cell(task.note ? line(task.note.text) : '')} |`;
   };
   const open = project.tasks.filter(task => task.status === 'open');
-  const closed = project.tasks.filter(task => task.status === 'closed').reverse().slice(0, 20);
+  const closed = project.tasks.filter(task => task.status !== 'open').reverse().slice(0, 20);
   const said = [...board.said].sort(([, a], [, b]) => b.at.localeCompare(a.at)).slice(0, 20)
     .map(([who, { at, to, text }]) => `- ${at.slice(0, 16).replace('T', ' ')} ${name(who)}, ${words.to} ${to.map(name).join(', ')}: ${cell(text)}`);
   const left = leftBy(project);

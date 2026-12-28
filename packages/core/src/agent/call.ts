@@ -12,6 +12,7 @@ import { KEPT, type AgentRequest, type AgentResult, type Backend, type CallAgent
 import { claude } from './claude.js';
 import { codex } from './codex.js';
 import { copilot } from './copilot.js';
+import { captureInput } from '../claims.js';
 import { formSchema, judge } from './handoff.js';
 import { pi } from './pi.js';
 import { agentEnv, confine, launcher, notInstalled, privatePath, sandboxed, SIGN_IN } from './sandbox.js';
@@ -55,8 +56,8 @@ const live = new Map<string, Live>();
 const retired = new Map<string, Live[]>();
 
 /** What a CLI is started with: a turn that asks for others starts a new one. */
-const settings = ({ backend, cwd, access, readDirs, writeDirs, model, effort, env }: AgentRequest): string =>
-  JSON.stringify([backend, cwd, access, readDirs, writeDirs, model, effort, env ?? {}]);
+const settings = ({ backend, cwd, access, readDirs, writeDirs, model, effort, env, checks }: AgentRequest): string =>
+  JSON.stringify([backend, cwd, access, readDirs, writeDirs, model, effort, env ?? {}, checks]);
 
 async function closeLive(entry: Live): Promise<void> {
   try { await entry.cli.close(); }
@@ -88,7 +89,7 @@ async function session(key: string, request: AgentRequest, stem: string): Promis
   const tempRoot = temps ? mkdtempSync(join(temps, 'review-')) : undefined;
   try {
     const temp = tempRoot;
-    const conversation = START[request.backend](request, { confined, schema: formSchema(request.form, request.giver), stem });
+    const conversation = START[request.backend](request, { confined, schema: formSchema(request.form, request.giver, request.checks), stem });
     const argv = confined ? confine([request.backend, ...conversation.args], request, temp) : [...launcher(request.backend), ...conversation.args];
     const env: Record<string, string> = { ...agentEnv(request.backend), ...conversation.env, ...temp && !confined ? { TMPDIR: temp } : {}, ...request.letters ? { ARGUS_LETTERS: request.letters } : {}, ...request.env };
     delete env.ARGUS_ALLOW_UNSANDBOXED;
@@ -153,8 +154,11 @@ async function once(request: AgentRequest): Promise<AgentResult> {
     // backend failed leaves it running.
     if (!KEPT.includes(request.backend) || request.session === undefined || cli.gone || broke || request.signal?.aborted) await end(key, cli);
     const { output, ...ended } = turn;
-    const schema = formSchema(request.form, request.giver);
+    const schema = formSchema(request.form, request.giver, request.checks);
     const verdict = ended.completed ? judge(request.form, schema, output) : null;
+    if (verdict && typeof verdict !== 'string') for (const { claim } of verdict.tasks ?? []) {
+      if (claim?.source) captureInput(claim, [request.cwd, ...request.readDirs ?? []]);
+    }
     const result: AgentResult = {
       callId, ...ended, handoff: typeof verdict === 'string' ? null : verdict, ms: Date.now() - started,
       // A refused form says why; a failed turn its cause, in order: a CLI not installed, a stop,

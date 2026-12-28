@@ -17,6 +17,10 @@ export interface AgentRequest {
   backend: Backend;
   role: Role;
   form: Form;
+  /** Available objective checks when assigning a new task. */
+  checks?: Record<string, string>;
+  /** A planning update, if due, after another model response. */
+  onUsage?: (model: string, counts: Pick<Usage, 'input_tokens' | 'cached_input_tokens' | 'output_tokens'>) => string | undefined;
   prompt: string;
   /** The project's workdir; the CLI runs there. */
   cwd: string;
@@ -64,6 +68,16 @@ export interface AgentRequest {
  * runs, a file it changes, and what it is thinking, as its backend sums it up. */
 export interface Step { kind: 'message' | 'command' | 'edit' | 'thought'; text: string }
 
+export interface Claim {
+  method: string;
+  limits?: { seconds: number; usd: number };
+  statement: string;
+  source: string;
+  artifact: string;
+  /** Captured by the host at dispatch, never accepted from the hand-off form. */
+  input?: string;
+}
+
 export interface HandOff {
   form: Form;
   /** Who holds the work next; the only part the host routes by. */
@@ -73,7 +87,7 @@ export interface HandOff {
   letters: string[];
   /** For each letter to the Engineer, the open task it is for, or the tasks the Planner's new
    * task waits for. */
-  tasks?: { task: string; after: string[]; withdraw?: true }[];
+  tasks?: { task: string; after: string[]; withdraw?: true; claim?: Claim }[];
   /** The files of the result the letter hands over, the first to open first. */
   open?: string[];
   /** An Engineer's or Reviewer's letters to other open tasks, each read by whoever holds that task as they work. */
