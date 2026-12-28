@@ -130,9 +130,11 @@ test('source names respect the read mounts and never follow aliases', t => {
 test('source capture canonicalizes the workspace root on Windows', { skip: process.platform !== 'win32' }, t => {
   const { workdir } = setup(t, 'review', () => ['manager', '']);
   const root = join(workdir, '..', 'WORKSPACE');
-  const claim: Claim = { method: 'review', statement: 'x', source: 'input.txt', artifact: '' };
-  captureInput(claim, [root]);
-  assert.equal(claim.input, 'target');
+  for (const source of ['input.txt', join(root, 'input.txt')]) {
+    const claim: Claim = { method: 'review', statement: 'x', source, artifact: '' };
+    captureInput(claim, [root]);
+    assert.equal(claim.input, 'target');
+  }
 });
 
 test('a bounded self-handoff changes sessions and carries the route, files and estimated balance', async t => {

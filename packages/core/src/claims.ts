@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packsHome, purpose, SKILL } from './prompts.js';
 import { under } from './serve/files.js';
 import type { Claim } from './types.js';
@@ -57,7 +57,10 @@ export function checks(home: string): Record<string, string> {
 function read(root: string, path: string): string | undefined {
   try {
     const file = under(root, path);
-    if (!file || file.file !== resolve(realpathSync.native(root), path)) return;
+    if (!file) return;
+    const requested = resolve(realpathSync.native(root), path);
+    // An absolute input can use the spelling of the mount, but its name within it must still match.
+    if (file.file !== requested && relative(root, requested).split(sep).join('/') !== file.path) return;
     const fd = openSync(file.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
