@@ -227,6 +227,27 @@ test('the Manager answers directly', async t => {
   assert.deepEqual(events()[3], { ...events()[3], role: 'manager', to: 'operator', letter: '42' });
 });
 
+test('a read-only role can hand a ready answer to the Engineer to save without asking the operator', async t => {
+  const { store, id, requests, callAgent } = await setup(t, [
+    { role: 'manager', to: 'engineer', letter: 'Save the answer in totals.txt. The total is 42.' },
+    { role: 'engineer', to: 'manager', letter: 'Saved totals.txt and checked its contents.', open: ['totals.txt'] },
+    { role: 'manager', to: 'operator', letter: 'The total is in totals.txt.', open: ['totals.txt'] },
+  ]);
+  const flow = new Flow(store, request => {
+    if (request.access === 'write') writeFileSync(join(request.cwd, 'totals.txt'), '42\n');
+    return callAgent(request);
+  });
+  const project = await say(flow, id, 'Write the total to totals.txt.');
+  assert.deepEqual(requests.map(request => request.access), ['read', 'write', 'read']);
+  assert.match(requests[0]?.instructions ?? '', /read-only in the workspace.*Engineer.*saving/);
+  assert.doesNotMatch(requests[1]?.instructions ?? '', /read-only in the workspace/);
+  assert.match(requests[1]?.prompt ?? '', /The total is 42\./);
+  assert.equal(readFileSync(join(project.workdir, 'totals.txt'), 'utf8'), '42\n');
+  assert.equal(project.delivered?.['totals.txt']?.length, 1);
+  assert.equal(project.status, 'idle');
+  assert.deepEqual(project.questions, []);
+});
+
 test("every role is shown Argus's skills and the team's beside them, without rules to write skills", async t => {
   const { home, store, flow, id, requests } = await setup(t, [
     { role: 'manager', to: 'planner', letter: brief },
@@ -262,6 +283,29 @@ test("a letter whose first line is a heading names its task by the heading's wor
     { role: 'manager', to: 'operator', letter: 'Done.' },
   ]);
   assert.deepEqual((await say(flow, id, 'Total the columns')).tasks.map(task => task.title), ['Total the columns']);
+});
+
+test("one Engineer gets the self-contained request and attachment paths even with a one-line brief", async t => {
+  const title = 'Sum the columns.';
+  const check = 'The totals match the source rows.';
+  const { flow, id, requests, events } = await setup(t, [
+    { role: 'manager', to: 'engineer', letter: title },
+    { role: 'engineer', to: 'manager', letter: check },
+    report,
+  ]);
+  const text = 'Write the column totals to summary.py.\nKeep the input column order.';
+  await flow.say(id, text, { attachments: [{
+    relative_path: 'inputs/data.csv', attachment_id: 'a', original_name: 'data.csv',
+    stored_name: 'data.csv', size_bytes: 2, mime: 'text/csv',
+  }] });
+  const project = await flow.settled(id);
+  assert.deepEqual(requests.map(request => request.role), ['manager', 'engineer', 'manager']);
+  const [dispatch, work, delivery] = requests;
+  assert.match(dispatch?.instructions ?? '', /Argus appends the operator's message and attachment paths/);
+  assert.equal(work?.prompt, `## Task t1, from the Manager\n${title}\n\n## Operator message\n${text}\n\nAttached, in the workdir:\n- inputs/data.csv`);
+  assert.equal(delivery?.prompt, `From the Engineer, on task t1 (${title}):\n${check}`);
+  assert.equal(events().filter(event => event.type === 'task.closed').length, 1);
+  assert.equal(project.status, 'idle');
 });
 
 test("the Manager's letter opens a task, whose Reviewer writes its judgment back for the Manager to report", async t => {

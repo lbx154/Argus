@@ -127,6 +127,7 @@ function where(project: Project, store: Store, role: Role): string {
   const library = skillsHome(store.home);
   return section('Where things are', [
     `Workspace: ${project.workdir}`,
+    role !== 'engineer' && 'Your role is read-only in the workspace. Hand file changes to the Engineer on this team, including saving an answer you already have. Ask for write access only if the Engineer also lacks it.',
     unsandboxedReason ? UNSANDBOXED_WARNING : process.platform === 'linux' && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files another task or session needs inside the workspace.',
     `Argus's record of this project: ${store.dir(project.id)} (PROGRESS.md where the work stands, rebuilt from the rest; project.json holds the tasks and their state; events.jsonl every letter)`,
     project.chief && `You work for the operator across all their projects. Every project's record is in ${resolve(store.home, 'projects')}/<id>/, this one's among them: read them; only a project's own team changes it. The operator knows them by name:`,
@@ -207,8 +208,8 @@ export function taskPrompt(project: Project, task: Task, resumed: boolean): stri
     `Commit ${task.frozen.last} holds the task's files as the Engineer handed them over, uncommitted and new ones included. What changed since the task began: \`git diff --stat ${task.frozen.start} ${task.frozen.last}\`${task.frozen.before && task.frozen.before !== task.frozen.start ? `; since the candidate before: \`git diff --stat ${task.frozen.before} ${task.frozen.last}\`` : ''}; read the files that matter to the result, not every line. The Engineer's letter guides the reading; the change is the evidence.`) : '';
   if (resumed) return join(note, frozen) || 'Continue the task.';
   // How each earlier task ended is in Argus's record, which the workspace may not say.
-  const earlier = project.tasks.filter(other => other.status === 'closed')
-    .map(({ id, title, note }) => `- ${id} ${title}${note ? `. Its last word, from the ${NAMES[note.from]}: ${note.text.split('\n')[0]}` : ''}`);
+  const earlier = project.tasks.filter(other => other.status !== 'open')
+    .map(({ id, title, note, claim }) => `- ${id} ${title}${claim ? claim.receipt?.outcome === 'accepted' ? ' (established)' : ' (NOT ESTABLISHED)' : ''}${note ? `. Its last word, from the ${NAMES[note.from]}: ${note.text.split('\n')[0]}` : ''}`);
   const beside = project.tasks.filter(other => other.status === 'open' && other !== task).map(({ id, title }) => `- ${id} ${title}`);
   const own = typeof task.place === 'object' ? task.place : null;
   const inWorkspace = project.tasks.filter(other => other.status === 'open' && other !== task && other.place === 'workspace').map(({ id }) => id);
@@ -221,7 +222,7 @@ export function taskPrompt(project: Project, task: Task, resumed: boolean): stri
 export function plannerPrompt(project: Project): string {
   const open = new Set(project.tasks.filter(task => task.status === 'open').map(task => task.id));
   const state = (task: Task): string => {
-    if (task.status === 'closed') return 'closed';
+    if (task.status !== 'open') return !task.claim ? 'closed' : task.claim.receipt?.outcome === 'accepted' ? 'established' : 'NOT ESTABLISHED';
     const waits = (task.after ?? []).filter(id => open.has(id));
     return waits.length ? `open, waits for ${waits.join(', ')}` : `open, with the ${NAMES[task.holder]}`;
   };

@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DeliverySnapshot, UploadedAttachment } from '@argus/contracts';
+import type { Assignment, Receipt } from './claims.js';
 import type { Backend, Role, Step, Usage } from './types.js';
 
 /** `idle`: no letter is waiting for anyone but the operator; `asking`: nothing goes on but what
@@ -16,7 +17,7 @@ import type { Backend, Role, Step, Usage } from './types.js';
 export type Status = 'working' | 'asking' | 'stopped' | 'failed' | 'idle';
 /** A task opens with a letter to the Engineer and closes with a letter from it, or from its
  * Reviewer, to anyone but the two of them. */
-export type TaskStatus = 'open' | 'closed';
+export type TaskStatus = 'open' | 'closed' | 'unestablished';
 export type Holder = 'engineer' | 'reviewer';
 
 export interface Note { from: Role | 'operator'; text: string }
@@ -29,6 +30,7 @@ export interface Task {
   objective: string;
   status: TaskStatus;
   holder: Holder;
+  claim?: Assignment;
   /** The last letter on it: what the holder reads next, or for a closed task, its last word. */
   note: Note | null;
   /** The tasks it waits for: it starts once they have all closed. */
@@ -157,7 +159,8 @@ export type FlowEvent =
   /** A letter written during a turn, to its readers and copied to others, as the work goes on. */
   | { type: 'letter'; role: Role; task?: string; to: string[]; cc: string[]; text: string }
   | { type: 'task.added'; task: Task }
-  | { type: 'task.closed'; task: string }
+  | { type: 'task.closed'; task: string; unestablished?: string }
+  | { type: 'claim.checked'; task: string; receipt: Receipt }
   | { type: 'task.worktree'; task: string; dir?: string; base?: string; removed?: true; kept?: true; error?: string }
   /** A session past the project's limit of context, replaced by a fresh one; `calls` hold its record. */
   | { type: 'published'; remote: string; pushed: string[]; rejected: string[]; error?: string }

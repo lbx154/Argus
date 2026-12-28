@@ -53,7 +53,22 @@ const OPEN = 'Result file paths relative to the workspace, first to open first. 
 const TELL = 'Letters to other open tasks (Running beside it names them), each read by whoever holds that task while they work; your own task goes on as `to` says. Empty for none.';
 const LOOK = 'With to=engineer: what you want the Reviewer to look at now, while you go on working; their letter reaches you as you work, and is not the review of your delivery. Empty for none.';
 
-export function formSchema(form: Form, giver?: AgentRequest['giver']): PayloadSchema {
+export function formSchema(form: Form, giver?: AgentRequest['giver'], checks?: AgentRequest['checks']): PayloadSchema {
+  const claim: Record<string, PayloadSchema> = checks ? {
+    claim: {
+      type: 'object', additionalProperties: false, required: ['method', 'statement', 'source', 'artifact', 'seconds', 'usd'],
+      description: 'When opening a task that must establish a claim, fix its acceptance condition now. For ordinary work, exploration and all other letters use none and empty strings.',
+      properties: {
+        method: { type: 'string', enum: ['none', 'review', ...Object.keys(checks)],
+          description: ['review for a research claim or required independent judgment', ...Object.entries(checks).map(([name, use]) => name + ' for ' + use)].join('. ') },
+        statement: { type: 'string', description: 'The exact assertion to review, or the target selector specified by the checker.' },
+        source: { type: 'string', description: 'Original input file to freeze before work starts, if any.' },
+        seconds: { type: 'number', minimum: 0, description: 'Explicit whole-project time limit in seconds, otherwise 0.' },
+        usd: { type: 'number', minimum: 0, description: 'Explicit whole-project model budget in USD, otherwise 0.' },
+        artifact: { type: 'string', description: 'Result file relative to workspace. Empty only for a review of the letter itself.' },
+      },
+    },
+  } : {};
   // The Planner hears only of the tasks it gave: it never had the Manager's.
   const to = Object.fromEntries(Object.entries(TO[form]).filter(([place]) => place !== 'planner' || giver !== 'manager'));
   const meanings = Object.entries(to).map(([place, meaning]) => `${place}, ${meaning}`).join('; ');
@@ -66,13 +81,13 @@ export function formSchema(form: Form, giver?: AgentRequest['giver']): PayloadSc
   const fields: Record<string, PayloadSchema> = form === 'plan' ? {
     letters: {
       type: 'array', minItems: 1, description: LETTERS, items: {
-        type: 'object', additionalProperties: false, required: ['letter', 'after', 'task', 'withdraw'],
+        type: 'object', additionalProperties: false, required: ['letter', 'after', 'task', 'withdraw', ...Object.keys(claim)],
         // Empty only to the Planner itself: a turn with nothing to steer says nothing.
-        properties: { letter: { type: 'string', maxLength: 100000 }, after: strings(AFTER), task: { type: 'string', description: TASK }, withdraw: { type: 'boolean', description: WITHDRAW } },
+        properties: { ...claim, letter: { type: 'string', maxLength: 100000 }, after: strings(AFTER), task: { type: 'string', description: TASK }, withdraw: { type: 'boolean', description: WITHDRAW } },
       },
     },
   } : { letter: { ...letter, description: LETTER }, open: strings(OPEN),
-    ...form === 'manager' ? { task: { type: 'string', description: TASK } } : {},
+    ...form === 'manager' ? { ...claim, task: { type: 'string', description: TASK } } : {},
     ...form === 'engineer' || form === 'review' ? { tell: {
       type: 'array', description: TELL, items: {
         type: 'object', additionalProperties: false, required: ['task', 'letter'],
@@ -98,8 +113,15 @@ export function judge(form: Form, schema: PayloadSchema, payload: unknown): stri
   const errors = schemaErrors(payload, schema);
   if (errors.length || !isJsonObject(payload)) return errors.join('; ');
   const items = Array.isArray(payload.letters) ? payload.letters.filter(isJsonObject) : [payload];
-  const tasks = items.map(item => ({ task: String(item.task ?? '').trim(), after: Array.isArray(item.after) ? item.after.map(String) : [],
+  const tasks = items.map(item => ({
+    ...isJsonObject(item.claim) && item.claim.method !== 'none' && !String(item.task ?? '').trim() ? {
+      claim: { method: String(item.claim.method),
+        ...item.claim.seconds || item.claim.usd ? { limits: { seconds: Number(item.claim.seconds), usd: Number(item.claim.usd) } } : {},
+        statement: String(item.claim.statement), source: String(item.claim.source), artifact: String(item.claim.artifact) },
+    } : {}, task: String(item.task ?? '').trim(), after: Array.isArray(item.after) ? item.after.map(String) : [],
     ...item.withdraw === true && String(item.task ?? '').trim() ? { withdraw: true as const } : {} }));
+  if (payload.to === 'engineer' && tasks.some(({ claim }) => claim && (!claim.statement.trim() || (claim.method !== 'review' && !claim.artifact.trim()))))
+    return 'Give the exact target and result path for each checked task.';
   const open = Array.isArray(payload.open) ? payload.open.map(String) : [];
   const to = String(payload.to);
   const tell = Array.isArray(payload.tell) ? payload.tell.filter(isJsonObject)
@@ -110,7 +132,7 @@ export function judge(form: Form, schema: PayloadSchema, payload: unknown): stri
   // Only letters to the Engineer are for tasks: one to anyone else opens none and is for none.
   return {
     form, to, letters: to === 'planner' ? letters.filter(Boolean) : letters,
-    ...to === 'engineer' && tasks.some(({ task, after }) => task || after.length) ? { tasks } : {}, ...open.length ? { open } : {},
+    ...to === 'engineer' && tasks.some(({ task, after, claim }) => task || after.length || claim) ? { tasks } : {}, ...open.length ? { open } : {},
     ...tell.length ? { tell } : {}, ...look ? { look } : {},
   };
 }

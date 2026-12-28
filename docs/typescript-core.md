@@ -58,8 +58,7 @@ hand-off. A role's standing instructions, its rules and where things are, go apa
 turn's message: with every turn where the backend has a place for them (Codex
 `developer_instructions`, Claude `--append-system-prompt`), so they outlast its compaction of a
 long session, and at the head of a session's first prompt where it has none (Copilot, Pi). The
-addressee is the one thing the host routes by, and it is always someone who acts on the letter:
-never a state such as done. The Manager's form also names the files of a result it hands the
+addressee routes ordinary work. An assigned claim also needs an independent decision. The Manager's form also names the files of a result it hands the
 operator (`open`, empty for any other letter); the page shows them beside the letter as its
 result card, as named, without a check. The letter is free text, passed to its reader as
 written: they see the workspace, Argus's record and the letter, not the writer's conversation.
@@ -81,9 +80,7 @@ letter saying what is held up and tells the operator, and any word from them sen
 | Engineer | `reviewer`; `engineer` (keeps working); `planner`: the task cannot go on as the Planner briefed it; `manager`: the work is stuck; `operator`: a question only the operator can decide |
 | Reviewer | `engineer`: what to repair before the operator sees it; `planner` or `manager`: its judgment, accepted or what is wrong, to whoever gave the task; `operator` |
 
-An untargeted letter to the Engineer opens a task; a letter from the Engineer or its Reviewer to anyone but
-the two of them closes it, and stays on it as its last word. Nothing is done or finished: the
-host never decides whether a task succeeded, the letter says so. Open tasks run side by side,
+An untargeted letter to the Engineer opens a task. For ordinary work a letter from the Engineer or Reviewer back to the giver closes the task and remains its last word. Open tasks run side by side,
 in the same workspace, each once the tasks it waits for have closed. The Planner lays out work
 too large for one task as large ones, each ending in a result rather than a plan for a later
 one, each waiting for the tasks whose results it needs (only tasks opened before it, so none
@@ -97,6 +94,50 @@ are no stages: what a research project calls its stages is the order of the task
 writes. The work rests when no letter waits for anyone but the operator: `asking` while
 questions are open, else `idle`, which is after the Manager's report; the Manager may also
 finish a small request in its own turn.
+
+### Claims and their evidence
+
+The Manager or Planner selects the acceptance condition when opening a task. Use
+`claim.method=none` for ordinary work or exploration. Use `review` for a research
+judgment, or choose an installed checker for an objective result. The dispatcher
+owns this classification. Core does not parse natural language to decide which
+claims a project contains. Each task supports one obligation. A revised statement
+needs a new assignment.
+
+The task ID names the claim. The dispatcher sets the exact statement or checker
+selector, the optional source file and the workspace-relative result path. Core
+freezes the source at dispatch from the role's authorized roots. Source and result
+must be regular UTF-8 files up to 4 MiB. For review the Engineer can submit the
+letter itself by leaving the result path empty. The `claim.checked` event records
+the outcome and SHA-256 digests of the statement, input, artifact and combined
+content. A decision covers only those bytes.
+
+The Reviewer reads the submission independently. Its formal hand-off to the
+giver must include a standalone line `ACCEPT <task-id> <full-content-hash>`.
+A return for repair uses `RETURN` in place of `ACCEPT`. Consultations, a
+different version, and the author's own words cannot approve the claim. A
+successful objective check settles its assigned target directly. A rejection
+returns the gap to the Engineer. Resubmitting rejected bytes ends the assignment
+as `unestablished`. The project can rest or pursue a different task. Downstream
+tasks see the outcome even when their scheduling dependency has ended.
+
+An installed pack can declare `verify` (a Python filename in its root) and
+`targets` (how dispatchers select it) in SKILL.md. **Install only trusted packs.**
+Core runs this entry point with `python3 -I` in the installed folder, with PATH,
+LANG and the explicitly listed `verify_env` variables. The pack must sandbox
+untrusted inputs and never execute workspace instructions on the host. Standard
+input is JSON with `request`, `statement`, optional `input`, and `candidate`.
+Success requires exit zero and stdout beginning with `PASS ` followed by the
+verified target. Other outcomes should explain the gap. Diagnostics are bounded
+to 64 KiB and the check has a six-minute timeout.
+
+For an explicitly bounded assignment, set `seconds` and `usd` to the operator's
+whole-project limits, using zero for unspecified values. The estimates use
+project creation time and recorded usage. Codex can also issue updates during a
+turn. The pack supplies optional `attempts`, `checkpoint` and `finish` guidance.
+An Engineer's self-handoff without a consultation starts a fresh session for the
+same bounded claim, retaining files and the latest letter. Estimates advise the
+solver. Enforce hard caps separately at the provider and process boundary.
 
 ## The chief and its wakes
 

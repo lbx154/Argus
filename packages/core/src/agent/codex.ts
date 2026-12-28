@@ -69,6 +69,7 @@ export const codex: StartBackend = (request, { confined, schema }) => {
       // This turn's events only: once it is named, none of another turn of the thread's. What a
       // subagent it started runs and edits are the role's steps, though its words and end are its own.
       let turnId: unknown = null;
+      let lastTotal = 0;
       const ended = cli.until(({ method, params }) => {
         if (!isJsonObject(params)) return false;
         const started = method === 'thread/started' && isJsonObject(params.thread) ? params.thread : {};
@@ -82,6 +83,20 @@ export const codex: StartBackend = (request, { confined, schema }) => {
         else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
           for (const { path } of item.changes.filter(isJsonObject)) onStep(typeof path === 'string' ? { kind: 'edit', text: path } : null);
         } else if (!own) return false;
+        else if (method === 'thread/tokenUsage/updated' && now.onUsage && isJsonObject(params.tokenUsage)) {
+          const { total, last } = params.tokenUsage;
+          if (isJsonObject(last) && isJsonObject(total) && count(total.totalTokens) > lastTotal) {
+            lastTotal = count(total.totalTokens);
+            const update = now.onUsage(model ?? now.model ?? '', {
+              input_tokens: count(last.inputTokens), cached_input_tokens: count(last.cachedInputTokens), output_tokens: count(last.outputTokens),
+            });
+            if (update && running !== null) {
+              // A turn that ended before the notification arrived needs no reminder.
+              void cli.request('turn/steer', { threadId: thread, expectedTurnId: running,
+                input: [{ type: 'text', text: 'From Argus: ' + update, text_elements: [] }] }).catch(() => {});
+            }
+          }
+        }
         else if (method === 'item/agentMessage/delta') now.onWords?.(writing(words += String(params.delta ?? '')), words.trimStart().startsWith('{') ? 'answer' : 'process');
         else if (method === 'item/completed' && item.type === 'agentMessage') {
           words = '';

@@ -202,7 +202,8 @@ export function webEvents(events: Recorded[], fold: Fold = newFold()): EventMsg[
           { item_id: event.task.id, title: event.task.title, objective: event.task.objective, deps: event.task.after ?? [] });
         break;
       case 'task.closed':
-        row('life.mission.completed', { item_id: event.task, status: 'done', success: true });
+        row('life.mission.completed', { item_id: event.task, status: event.unestablished ? 'failed' : 'done',
+          success: !event.unestablished, ...event.unestablished ? { error: 'Not established. ' + event.unestablished } : {} });
         break;
       case 'step': {
         const request = event.role === 'manager' && event.kind === 'message' ? calls.get(caller)?.answers : undefined;
@@ -329,10 +330,10 @@ export function daemon(project: Project, live: Live, qa?: MapReading['qa']): Dae
 
 /** Each task as the map draws it: after the tasks it waits for, and as it stands. */
 function backlog(project: Project): BacklogSummary[] {
-  const closed = new Set(project.tasks.filter(task => task.status === 'closed').map(task => task.id));
+  const closed = new Set(project.tasks.filter(task => task.status !== 'open').map(task => task.id));
   return project.tasks.map(task => ({
     id: task.id, title: titled(task), priority: 0, deps: task.after ?? [],
-    status: task.status === 'closed' ? 'done' : asked(project, task.id) ? 'blocked'
+    status: task.status === 'closed' ? 'done' : task.status === 'unestablished' ? 'failed' : asked(project, task.id) ? 'blocked'
       : project.failures?.some(failure => failure.task === task.id) ? 'failed'
       : (task.after ?? []).every(id => closed.has(id)) ? 'in_progress' : 'pending',
   }));
@@ -706,7 +707,10 @@ function foldMap(reading: MapReading, event: Recorded, line: number): void {
     const follow = event.task.from === 'manager' ? reading.answered : reading.briefed;
     if (follow) follows.set(event.task.id, follow);
   }
-  else if (event.type === 'task.closed') closed.set(event.task, ts);
+  else if (event.type === 'task.closed') {
+    closed.set(event.task, ts);
+    if (event.unestablished) action(event.task, 'argus', 'Not established. ' + event.unestablished);
+  }
   else if (event.type === 'step' && event.task && event.kind === 'message') action(event.task, event.role, event.text);
   else if (event.type === 'handoff') {
     if (event.to === 'manager') reading.reported = event.task ? follows.get(event.task) ?? null : event.role === 'planner' ? reading.briefed : null;
@@ -747,7 +751,7 @@ export function taskPresentation(reading: MapReading, project: Project, id: stri
   const request = [...reading.qa.values()].find(card => card.id === reading.follows.get(id));
   return {
     latest_action: action ? { role: action.role, text: preview ? action.preview : action.text, ts: action.ts } : undefined,
-    result_paths: reading.closed.has(id) ? request?.result_paths ?? [] : [],
+    result_paths: reading.closed.has(id) && !project.tasks.some(task => task.id === id && task.status === 'unestablished') ? request?.result_paths ?? [] : [],
   };
 }
 

@@ -13,7 +13,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join, delimiter } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { UploadedAttachment } from '@argus/contracts';
-import type { Access, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
+import { allowance } from './allowance.js';
+import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
+import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
 import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { keep, titleOf, under } from './serve/files.js';
@@ -497,7 +499,7 @@ export class Flow {
           await this.taskLetter(project, 'manager', id, brief);
           this.sendOn(project, id);
         }
-        else this.record(project, { type: 'task.added', task: this.open(project, 'manager', brief) });
+        else this.record(project, { type: 'task.added', task: this.open(project, 'manager', brief, handoff.tasks?.[0]?.claim, input_id || typeof letter === 'string' ? project.request : input) });
       }
       else {
         project.inbox.push(handedTo('manager', null, brief));
@@ -516,14 +518,14 @@ export class Flow {
     const taken = new Set<Note>();
     const turn = () => this.call(project, role, task, resumed => {
       for (const note of task.unread ?? []) taken.add(note);
-      return taskPrompt(project, task, resumed);
+      return [taskPrompt(project, task, resumed), claimPrompt(this.store.home, task)].filter(Boolean).join('\n\n');
     });
     const handoff = (await (role === 'reviewer' ? this.reviewTurn(task, turn) : turn()))?.handoff;
     if (!handoff || task.status !== 'open') return;
     const unread = task.unread?.filter(note => !taken.has(note) && !this.steered.has(note)) ?? [];
     if (unread.length) task.unread = unread;
     else delete task.unread;
-    const { to } = handoff;
+    let { to } = handoff;
     const letter = read(handoff);
     // Letters to the tasks beside it reach their holders as they work.
     for (const { task: id, letter: text } of handoff.tell ?? []) if (id !== task.id) {
@@ -532,6 +534,23 @@ export class Flow {
       if (task.status !== 'open') return;
     }
     if (handoff.look) this.lookAt(project, task, handoff.look);
+    if (task.claim?.limits && role === 'engineer' && to === 'engineer' && !handoff.look) {
+      // A bounded search can deliberately hand a new approach to a clean session.
+      // Keep the brief, files and cumulative hand-off. Do not run two authors at once.
+      if (task.note?.from === role && task.note.text === letter) to = task.from;
+      else {
+        delete project.sessions[task.id + '.engineer'];
+        await this.callAgent.close?.(project.id + '/' + task.id + '.engineer');
+        if (task.status !== 'open' || !this.going(project)) return;
+      }
+    }
+    if (task.claim && to !== 'operator' && !(role === 'engineer' && to === 'engineer')) {
+      const receipt = await assess(this.store.home, project.workdir, task, letter, to, this.turnSignal(task));
+      if (task.status !== 'open' || !this.going(project)) return;
+      task.claim.receipt = receipt;
+      to = receipt.outcome === 'pending' ? 'reviewer' : receipt.outcome === 'returned' ? 'engineer' : task.from;
+      this.record(project, { type: 'claim.checked', task: task.id, receipt });
+    }
     switch (to) {
       case 'engineer': case 'reviewer':
         // The candidate the Reviewer judges is frozen by Argus, not described by its producer.
@@ -552,10 +571,10 @@ export class Flow {
         break;
       case 'planner': case 'manager': {
         const finish = this.stageClose(project, task, role, letter);
-        const result = handedTo(role, task, letter);
+        const result = handedTo(role, task, letter) + verdict(task);
         if (to === 'planner') project.inbox.push(result);
         // The closing snapshot must already include the result and any copy to the Manager.
-        const queued = this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) : result);
+        const queued = this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) + verdict(task) : result);
         finish();
         if (to === 'manager') await this.handOver(project, queued);
         else this.notifyManager(project, queued);
@@ -758,7 +777,7 @@ export class Flow {
               accepted.set(own, waits);
             }
           }
-          const task = this.open(project, 'planner', letter, waits, added);
+          const task = this.open(project, 'planner', letter, tasks?.[at]?.claim, project.request, waits, added);
           const event: FlowEvent = { type: 'task.added', task: { ...task } };
           afterSave.push(() => this.record(project, event));
         } else if (withdraw) {
@@ -854,7 +873,7 @@ export class Flow {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const signal = this.turnSignal(task);
-    const cancelled = () => signal?.aborted || usageHeld(project) || task?.status === 'closed';
+    const cancelled = () => signal?.aborted || usageHeld(project) || (task && task.status !== 'open');
     if (cancelled()) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
@@ -885,6 +904,8 @@ export class Flow {
       return null;
     }
     const ready = packs.filter(pack => pack.state === 'ready').map(pack => pack.home);
+    const prompts = role === 'engineer' && task?.claim?.limits ? reminders(this.store.home, task.claim.method) : undefined;
+    const budget = allowance(task?.claim?.limits, project.created, join(dir, 'usage.jsonl'), prompts);
     const standing = instructions(role, project, this.store);
     // Only what the session has not been told: a resumed one learns of changed instructions in its prompt.
     // The digest leaves out the date and the machine's load, which change by themselves, and the
@@ -902,14 +923,15 @@ export class Flow {
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
         canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open'),
-        prompt: turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false)) : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : told ? reinstructed(standing, prompt(true)) : prompt(resume !== undefined),
+        ...budget ? { onUsage: budget.update } : {},
+        prompt: (budget ? budget.initial + '\n\n' : '') + (turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false)) : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : told ? reinstructed(standing, prompt(true)) : prompt(resume !== undefined)),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
         readDirs: [project.chief ? join(this.store.home, 'projects') : dir, SKILLS, packsHome(this.store.home), ...TURN[role].access === 'write' ? [] : ready], writeDirs: [skillsHome(this.store.home), wikiHome(this.store.home), toolsHome(this.store.home), ...own ? [project.workdir] : [], ...TURN[role].access === 'write' ? ready : []],
         ...protectDirs.length ? { protectDirs } : {},
         env: { ...withTools(packEnv(packs, project.workdir, process.env), toolsHome(this.store.home)), ...author(role, task) }, ...(modelOf(project, role) ? { model: modelOf(project, role)! } : {}),
         ...(effortOf(project, role) ? { effort: effortOf(project, role)! } : {}),
         ...(project.freshAt ? { freshAt: project.freshAt, ...role === 'engineer' ? { overflow: overflow(project.freshAt) } : {} } : {}), ...(resume ? { resume } : {}), ...(signal ? { signal } : {}), session: `${project.id}/${key}`,
-        ...(task ? { giver: task.from } : {}), ...this.box(project, role, task, `${project.id}/${key}`), onStep: step => { stepped = true; this.record(project, { type: 'step', role, ...where, ...step }); },
+        ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, `${project.id}/${key}`), onStep: step => { stepped = true; this.record(project, { type: 'step', role, ...where, ...step }); },
         onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile: join(dir, 'usage.jsonl'),
       });
     } catch (thrown) {
@@ -1046,12 +1068,16 @@ export class Flow {
   }
 
   /** A letter to the Engineer opens a task; its first sentence names it. Its `after` has no circle. */
-  private open(project: Project, from: Task['from'], letter: string, after: string[] = [], known?: ReadonlySet<string>): Task {
+  private open(project: Project, from: Task['from'], letter: string, claim?: Claim, request = project.request, after: string[] = [], known?: ReadonlySet<string>): Task {
     const named = title(letter);
     const waits = [...new Set(after)].filter(id => known?.has(id) || project.tasks.some(task => task.id === id));
     const task: Task = {
       id: `t${project.tasks.length + 1}`, title: named, from, objective: letter, status: 'open', holder: 'engineer', note: null, ...waits.length ? { after: waits } : {},
     };
+    if (claim) {
+      if (claim.source && claim.input === undefined) captureInput(claim, [project.workdir]);
+      task.claim = { ...claim, request, rejected: [] };
+    }
     project.tasks.push(task);
     return task;
   }
@@ -1092,7 +1118,8 @@ export class Flow {
     }
     delete task.unread;
     project.questions = project.questions.filter(question => question.task !== task.id);
-    Object.assign(task, { status: 'closed', note: { from, text: letter } });
+    const established = !task.claim || task.claim.receipt?.outcome === 'accepted' && from !== 'planner';
+    Object.assign(task, { status: established ? 'closed' : 'unestablished', note: { from, text: letter } });
     // Revoke access now. A later write of this plan or any of its events can fail.
     this.taskStops.get(task)?.abort();
     closeLetterbox(`${project.id}/${task.id}.`);
@@ -1105,7 +1132,8 @@ export class Flow {
   }
 
   private finishClose(project: Project, task: Task): void {
-    this.record(project, { type: 'task.closed', task: task.id });
+    this.record(project, { type: 'task.closed', task: task.id,
+      ...task.status === 'unestablished' ? { unestablished: task.claim?.receipt?.detail || 'No independent acceptance.' } : {} });
     if (typeof task.place === 'object') {
       try {
         const deleted = forgetWorktree(project.workdir, task.place.dir);
@@ -1185,7 +1213,7 @@ const held = ({ questions, failures = [] }: Project, task: Task | null): boolean
 
 /** Whether the task's next turn can start: nothing holds it up, and the tasks it waits for have closed. */
 const ready = (project: Project, task: Task): boolean => !held(project, task)
-  && (task.after ?? []).every(id => project.tasks.find(other => other.id === id)?.status === 'closed');
+  && (task.after ?? []).every(id => project.tasks.some(other => other.id === id && other.status !== 'open'));
 
 /** Who made a commit, as git records it: the role, on its task. The history then says who did what. */
 export function author(role: Role, task: Task | null): Record<string, string> {
