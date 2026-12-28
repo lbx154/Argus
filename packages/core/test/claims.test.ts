@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, openSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { allowance, estimate } from '../src/allowance.js';
 import { captureInput } from '../src/claims.js';
 import { Flow } from '../src/flow.js';
 import { webEvents } from '../src/serve/views.js';
+import { under } from '../src/serve/files.js';
 import { Store } from '../src/store.js';
 import type { AgentRequest, CallAgent, Claim, HandOff } from '../src/types.js';
 
@@ -138,6 +139,28 @@ test('source capture canonicalizes the workspace root on Windows', { skip: proce
   for (const source of ['input.txt', join(root, 'input.txt')]) {
     const claim: Claim = { method: 'review', statement: 'x', source, artifact: '' };
     captureInput(claim, [root]);
+    if (claim.input === undefined) {
+      const file = under(root, source);
+      assert.ok(file, 'The workspace file should resolve within its mount');
+      const requested = resolve(realpathSync.native(root), source);
+      assert.ok(file.file === requested || relative(root, requested).split(sep).join('/') === file.path,
+        'The requested path and resolved path should identify the same entry');
+      const expected = lstatSync(file.file, { bigint: true });
+      assert.ok(expected.isFile(), 'The requested entry should be a regular file');
+      const fd = openSync(file.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = fstatSync(fd, { bigint: true });
+        assert.ok(stat.isFile(), 'The opened entry should be a regular file');
+        assert.ok(stat.nlink === 1n, 'The opened entry should have one link');
+        assert.ok(stat.ino === expected.ino, 'The path and handle should have the same file ID');
+        assert.ok(stat.dev === expected.dev || stat.dev === BigInt.asUintN(32, expected.dev),
+          'The path and handle should have the same Windows volume serial');
+        assert.ok(realpathSync.native(file.file) === file.file, 'The opened path should still be canonical');
+        assert.equal(readFileSync(fd, 'utf8'), 'target');
+      } finally {
+        closeSync(fd);
+      }
+    }
     assert.equal(claim.input, 'target');
   }
 });
