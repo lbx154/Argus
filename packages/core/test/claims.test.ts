@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { allowance, estimate } from '../src/allowance.js';
@@ -114,10 +114,24 @@ test('source names respect the read mounts and never follow aliases', t => {
   symlinkSync(join(workdir, 'input.txt'), claim.source);
   captureInput(claim, [workdir]);
   assert.equal(claim.input, undefined);
+  const outside = join(dirname(workdir), 'outside.txt');
+  writeFileSync(outside, 'outside');
+  symlinkSync(outside, join(workdir, 'outside-link'));
+  claim.source = 'outside-link';
+  captureInput(claim, [workdir]);
+  assert.equal(claim.input, undefined);
   claim.source = join(workdir, 'input.txt');
   captureInput(claim, []);
   assert.equal(claim.input, undefined);
   captureInput(claim, [workdir]);
+  assert.equal(claim.input, 'target');
+});
+
+test('source capture canonicalizes the workspace root on Windows', { skip: process.platform !== 'win32' }, t => {
+  const { workdir } = setup(t, 'review', () => ['manager', '']);
+  const root = join(workdir, '..', 'WORKSPACE');
+  const claim: Claim = { method: 'review', statement: 'x', source: 'input.txt', artifact: '' };
+  captureInput(claim, [root]);
   assert.equal(claim.input, 'target');
 });
 

@@ -57,7 +57,7 @@ export function checks(home: string): Record<string, string> {
 function read(root: string, path: string): string | undefined {
   try {
     const file = under(root, path);
-    if (!file || file.file !== resolve(realpathSync(root), path)) return;
+    if (!file || file.file !== resolve(realpathSync.native(root), path)) return;
     const fd = openSync(file.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
