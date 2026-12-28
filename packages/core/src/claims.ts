@@ -63,14 +63,21 @@ function read(root: string, path: string): string | undefined {
     if (file.file !== requested && relative(root, requested).split(sep).join('/') !== file.path) return;
     const expected = lstatSync(file.file, { bigint: true });
     if (!expected.isFile()) return;
-    const fd = openSync(file.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    const fd = openSync(file.file, flags);
     try {
       const stat = fstatSync(fd, { bigint: true });
-      // Older libuv versions report the full Windows volume serial by path and its low 32 bits by handle.
-      const sameDevice = stat.dev === expected.dev
-        || (process.platform === 'win32' && stat.dev === BigInt.asUintN(32, expected.dev));
-      if (!stat.isFile() || stat.nlink !== 1n || stat.size > 4n * 1024n * 1024n || stat.ino !== expected.ino || !sameDevice
-        || realpathSync.native(file.file) !== file.file) return;
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size > 4n * 1024n * 1024n || stat.ino !== expected.ino) return;
+      if (stat.dev !== expected.dev) {
+        if (process.platform !== 'win32') return;
+        // Windows can report different volume IDs by path and by handle. Compare handles.
+        const current = openSync(file.file, flags);
+        try {
+          const entry = fstatSync(current, { bigint: true });
+          if (entry.dev !== stat.dev || entry.ino !== stat.ino) return;
+        } finally { closeSync(current); }
+      }
+      if (realpathSync.native(file.file) !== file.file) return;
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
     } finally { closeSync(fd); }
   } catch { return undefined; }
@@ -98,7 +105,8 @@ function verify(home: string, claim: Assignment, text: string, signal?: AbortSig
   if (!pack) return Promise.resolve({ pass: false, detail: 'The assigned verifier is unavailable.' });
   return new Promise(resolve => {
     // As with setup, this entry point is trusted pack code. It must isolate all untrusted work.
-    const child = execFile('python3', ['-I', pack.check], {
+    const python = process.platform === 'win32' ? 'python.exe' : 'python3';
+    const child = execFile(python, ['-I', pack.check], {
       cwd: pack.dir, timeout: 360_000, maxBuffer: 64 * 1024, signal,
       env: { PATH: process.env.PATH, LANG: 'C.UTF-8', ...Object.fromEntries(pack.env.filter(key => key).map(key => [key, process.env[key]])) },
     }, (error, out, err) => {
