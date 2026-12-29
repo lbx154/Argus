@@ -127,8 +127,9 @@ if (cli === 'codex') {
     const timestamp = new Date().toISOString();
     appendFileSync(join(day, `rollout-${began.toISOString().slice(0, 19).replace(/:/g, '-')}-${thread}.jsonl`), [
       { timestamp, type: 'turn_context', payload: { model: 'gpt-5.5' } },
-      { timestamp, type: 'token_usage_record', payload: { session_id: thread, usage: {
-        input_tokens: 1000, cached_input_tokens: 400, cache_write_input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 20 } } },
+      ...(scenario.requestInputs ?? [1000]).map(input_tokens => ({ timestamp, type: 'token_usage_record', payload: {
+        thread_id: thread, session_id: thread, turn_id: 'turn-1', root_turn_id: 'turn-1', usage: {
+          input_tokens, cached_input_tokens: 400, cache_write_input_tokens: 100, output_tokens: 50, reasoning_output_tokens: 20 } } })),
     ].map(record => `${JSON.stringify(record)}\n`).join(''));
     // A model request refused and tried again, as codex 0.164 reports each try (trial8, 2026-11-03);
     // one unpaid (trial1, 2026-11-03) is answered by Argus asking the turn to stop, which ends it.

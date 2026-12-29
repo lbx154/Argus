@@ -273,8 +273,8 @@ for (const backend of BACKENDS) {
     const { env, ...report } = reported[backend];
     assert.deepEqual(seen(backend).env, env);
     assert.deepEqual({ model: result.model, usage: result.usage }, report);
-    // Copilot's tool telemetry gives the session's context, which a project's fresh-session limit is held to.
-    if (backend === 'copilot') assert.equal(result.context, 42000);
+    // The session's context can differ from the turn's billed input.
+    if (backend !== 'claude') assert.equal(result.context, { codex: 1000, copilot: 42000, pi: 370 }[backend]);
     const line = readFileSync(usageFile, 'utf8').trim().split('\n').map(row => JSON.parse(row)).find(row => row.callId === result.callId);
     const { cost_usd, ...tokens } = result.usage!;
     assert.deepEqual({ ...line, ts: 0 }, { ts: 0, callId: result.callId, role: 'engineer', backend, model: result.model, ms: result.ms, tokens, cost_usd });
@@ -348,6 +348,12 @@ for (const backend of BACKENDS) {
     }
   });
 }
+
+test('codex: context measures the last request even if it reads less than the first', async () => {
+  const result = await call('codex', { output: handoff, requestInputs: [1200, 800] });
+  assert.equal(result.usage?.input_tokens, 2000);
+  assert.equal(result.context, 800);
+});
 
 test('copilot and pi: a role that only reads may run a check under bubblewrap, and only there', () => {
   const calls = join(root, 'argus', 'calls');
