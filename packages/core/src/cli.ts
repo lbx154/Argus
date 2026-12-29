@@ -3,7 +3,7 @@
 // projects runs in this process.
 import { randomBytes } from 'node:crypto';
 import { seed } from './starter.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -68,7 +68,8 @@ async function main(): Promise<void> {
   if (given.length) process.stdout.write(`Added to your skills, wiki and tools from the starter library: ${given.join(', ')}\n`);
   // Always a token: the roles' sandbox shares this machine's network, so the cockpit's address
   // alone must not let a role, or a page the operator visits, start work.
-  const token = process.env.ARGUS_WEB_TOKEN || kept(join(store.home, 'web-token'));
+  const configured = process.env.ARGUS_WEB_TOKEN;
+  const token = configured?.trim() ? configured : kept(join(store.home, 'web-token'));
   store.chief({ backend, model: values.model ?? null });
   const served = await serve({
     store, callAgent, backend, model: values.model ?? null, host: values.host, port: Number(values.port), token,
@@ -86,9 +87,19 @@ async function main(): Promise<void> {
 /** The token made on the first start and kept, so a restart leaves the open pages signed in. The
  * sandbox shows the roles a private state root, without it. */
 function kept(file: string): string {
-  try { return readFileSync(file, 'utf8').trim(); } catch { /* none yet */ }
+  try {
+    const saved = readFileSync(file, 'utf8').trim();
+    if (saved) return saved;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const token = randomBytes(16).toString('hex');
-  writeFileSync(file, token, { mode: 0o600 });
+  const dir = mkdtempSync(`${file}.`);
+  try {
+    const temp = join(dir, 'token');
+    writeFileSync(temp, token, { mode: 0o600, flush: true });
+    renameSync(temp, file);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
   return token;
 }
 

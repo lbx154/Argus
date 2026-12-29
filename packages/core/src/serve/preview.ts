@@ -42,7 +42,7 @@ export function preview(store: Store, project: (id: string) => Project, result: 
   const [before, after] = (source?.hostname ?? '*.localhost').split('*') as [string, string];
   // The entire template namespace is static-only, including unknown identifiers.
   const keyOf = (hostname: string): string | undefined => {
-    const name = hostname.replace(/\.$/, '');
+    const name = hostname.toLowerCase().replace(/\.$/, '');
     return name.startsWith(before) && name.endsWith(after) && name.length >= before.length + after.length
       ? name.slice(before.length, name.length - after.length) : undefined;
   };
