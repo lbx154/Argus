@@ -80,7 +80,7 @@ export function preview(store: Store, project: (id: string) => Project, result: 
       if (request.method === 'GET') response.once('finish', () => {
         if (response.statusCode === 200 || response.statusCode === 206) site.paths.add(found.path);
       });
-      await sendFile(request, response, found.file, found.stat.size, {
+      await sendFile(request, response, found.file, {
         'content-type': typeOf(found.file, found.path)[1], 'x-content-type-options': 'nosniff',
         'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
       });

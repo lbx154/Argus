@@ -5,7 +5,7 @@
 
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -346,7 +346,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
     ['GET', /^\/api\/projects\/([^/]+)\/progress$/, ({ params: [id], request, response }) => {
       const file = join(store.dir(project(id!).id), 'PROGRESS.md');
       if (!existsSync(file)) throw new HttpError(404, 'no progress yet');
-      return sendFile(request, response, file, statSync(file).size, { 'content-type': 'text/markdown; charset=utf-8' });
+      return sendFile(request, response, file, { 'content-type': 'text/markdown; charset=utf-8' });
     }],
     ['GET', /^\/api\/projects\/([^/]+)\/map-trace$/, ({ params: [id], url }) => taskTrace(store, project(id!), url.searchParams.get('task') ?? '')],
     ['POST', /^\/api\/projects\/([^/]+)\/message\/stream$/, async context => {
@@ -424,7 +424,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       const path = url.searchParams.get('path') ?? '';
       const found = result(work, path, url.searchParams.get('delivery'));
       if (!found) throw new HttpError(404, 'no such result');
-      return sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, url.searchParams.get('download') === 'true', found.path));
+      return sendFile(request, response, found.file, rawHeaders(found.file, url.searchParams.get('download') === 'true', found.path));
     }],
     // A file the 3D viewer's model names: a mesh, a texture, a glTF buffer.
     ['GET', /^\/api\/projects\/([^/]+)\/artifact\/model-asset$/, ({ params: [id], url, request, response }) => {
@@ -435,7 +435,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
         if ((found = result(work, path, url.searchParams.get('delivery')))) break;
       }
       if (!found) throw new HttpError(404, `the model's file is not in the workspace: ${ref}`);
-      return sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, false, found.path));
+      return sendFile(request, response, found.file, rawHeaders(found.file, false, found.path));
     }],
     ...library(store), ...workspace(project), ...sites.routes, ...records(store, runs, project), ...resources(project),
   ];

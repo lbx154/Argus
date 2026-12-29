@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { truncateSync } from 'node:fs';
+import { copyFile, mkdtemp, open, readFile, rm, stat, symlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -106,9 +107,9 @@ test('a file removed after its metadata was read returns 404 and the next file c
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = join(home, 'result.txt');
   await writeFile(file, 'result');
-  const { size } = await stat(file);
+  assert.equal((await stat(file)).size, 6);
   await rm(file);
-  const server = createServer((request, response) => sendFile(request, response, file, size, { 'content-type': 'text/plain' }));
+  const server = createServer((request, response) => sendFile(request, response, file, { 'content-type': 'text/plain' }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -122,6 +123,49 @@ test('a file removed after its metadata was read returns 404 and the next file c
   const found = await fetch(url, { headers: { range: 'bytes=1-3' }, signal: AbortSignal.timeout(2000) });
   assert.equal(found.status, 206);
   assert.equal(await found.text(), 'esu');
+});
+
+for (const status of [200, 206]) test(`a ${status} download uses the opened size and aborts a short read`, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-file-size-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'result.txt');
+  await writeFile(file, 'abcdef');
+  assert.equal((await stat(file)).size, 6);
+  const reference = await open(file);
+  const prototype = Object.getPrototypeOf(reference) as Pick<FileHandle, 'createReadStream'>;
+  await reference.close();
+  const original = prototype.createReadStream;
+  let shrinkOnRead = false;
+  t.mock.method(prototype, 'createReadStream', function (this: FileHandle, options: Parameters<FileHandle['createReadStream']>[0]) {
+    if (shrinkOnRead) truncateSync(file, 3);
+    return original.call(this, options);
+  });
+
+  const server = createServer((request, response) => sendFile(request, response, file, { 'content-type': 'text/plain' }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const get = () => fetch(`http://127.0.0.1:${address.port}/`, {
+    ...status === 206 ? { headers: { range: 'bytes=1-5' } } : {}, signal: AbortSignal.timeout(2000),
+  });
+
+  await writeFile(file, 'abcd');
+  const found = await get();
+  assert.equal(found.status, status);
+  assert.equal(found.headers.get('content-length'), status === 206 ? '3' : '4');
+  if (status === 206) assert.equal(found.headers.get('content-range'), 'bytes 1-3/4');
+  assert.equal(await found.text(), status === 206 ? 'bcd' : 'abcd');
+
+  await writeFile(file, 'abcdef');
+  shrinkOnRead = true;
+  await assert.rejects(async () => {
+    const short = await get();
+    assert.equal(short.status, status);
+    assert.equal(short.headers.get('content-length'), status === 206 ? '5' : '6');
+    await short.text();
+  }, { name: 'TypeError' });
 });
 
 // The live audit of 2026-10-31: each deploy or restart of a hosted cockpit broke every preview open or shared.

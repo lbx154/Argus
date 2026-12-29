@@ -58,30 +58,14 @@ function looksText(file: string): boolean {
 }
 
 /** The file, or the part a `Range: bytes=` header asks for (PDF.js reads by ranges). */
-export async function sendFile(request: IncomingMessage, response: ServerResponse, file: string, size: number, headers: Record<string, string>): Promise<void> {
-  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
-  const partial = Boolean(range?.[1] || range?.[2]);
-  let [start, end] = [0, size - 1];
-  if (range && partial) {
-    start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-    if (range[1] && range[2]) end = Math.min(Number(range[2]), size - 1);
-    if (start > end) {
-      response.writeHead(416, { 'content-range': `bytes */${size}` }).end();
-      return;
-    }
-  }
-  const fileHeaders = {
-    ...headers, 'accept-ranges': 'bytes', 'content-length': String(Math.max(0, end - start + 1)),
-    ...(partial ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
-  };
-  const status = partial ? 206 : 200;
-  if (request.method === 'HEAD' || size === 0) {
-    response.writeHead(status, fileHeaders).end();
-    return;
-  }
+export async function sendFile(request: IncomingMessage, response: ServerResponse, file: string, headers: Record<string, string>): Promise<void> {
   let handle;
-  try { handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK); }
-  catch (error) {
+  let stat: Stats;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    stat = await handle.stat();
+  } catch (error) {
+    await handle?.close();
     if (response.destroyed) return;
     const { code } = error as NodeJS.ErrnoException;
     const missing = code === 'ENOENT' || code === 'ENOTDIR';
@@ -89,12 +73,44 @@ export async function sendFile(request: IncomingMessage, response: ServerRespons
       .end(missing ? 'Not Found' : 'Could not read the file.');
     return;
   }
-  if (response.destroyed) { await handle.close(); return; }
+  if (response.destroyed || !stat.isFile()) {
+    await handle.close();
+    if (!response.destroyed) response.writeHead(404).end();
+    return;
+  }
+  const { size } = stat;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
+  const partial = Boolean(range?.[1] || range?.[2]);
+  let [start, end] = [0, size - 1];
+  if (range && partial) {
+    start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    if (range[1] && range[2]) end = Math.min(Number(range[2]), size - 1);
+    if (start > end) {
+      await handle.close();
+      response.writeHead(416, { 'content-range': `bytes */${size}` }).end();
+      return;
+    }
+  }
+  const length = Math.max(0, end - start + 1);
+  const fileHeaders = {
+    ...headers, 'accept-ranges': 'bytes', 'content-length': String(length),
+    ...(partial ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+  };
+  const status = partial ? 206 : 200;
+  if (request.method === 'HEAD' || size === 0) {
+    await handle.close();
+    response.writeHead(status, fileHeaders).end();
+    return;
+  }
   const stream = handle.createReadStream({ start, end });
   response.once('close', () => stream.destroy());
   stream.once('error', () => response.destroy());
+  stream.once('end', () => {
+    if (stream.bytesRead === length) response.end();
+    else response.destroy();
+  });
   response.writeHead(status, fileHeaders);
-  stream.pipe(response);
+  stream.pipe(response, { end: false });
 }
 
 /** A file under `root` by its path there; null outside it, hidden, or not a file. */
@@ -254,7 +270,7 @@ export async function sendStatic(request: IncomingMessage, response: ServerRespo
   // The build keeps a gzipped copy beside each file it shrinks.
   const gzip = /\bgzip\b/i.test(request.headers['accept-encoding'] ?? '') ? under(web, `${found.path}.gz`) : null;
   const sent = gzip ?? found;
-  await sendFile(request, response, sent.file, sent.stat.size, {
+  await sendFile(request, response, sent.file, {
     'content-type': typeOf(found.file, found.path)[1], vary: 'Accept-Encoding',
     ...(cache ? { 'cache-control': cache } : {}), ...(gzip ? { 'content-encoding': 'gzip' } : {}),
   });
