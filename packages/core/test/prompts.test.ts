@@ -133,3 +133,11 @@ test('built-in skills include paper-writing, and sandboxed hosts tell roles that
   const prompt = instructions('engineer', project, store);
   assert.match(prompt, /- paper-writing: Write, illustrate, polish and audit camera-ready conference and journal papers/);
 });
+
+test('purpose escapes regex metacharacters in key instead of throwing', t => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'argus-skill-purpose-regex-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'SKILL.md'), '---\ndescription: hello\nversion: 1.0.0\n---\n');
+  assert.equal(purpose(dir, 'desc.*|version'), '');
+  assert.equal(purpose(dir, 'foo(bar'), '');
+});
