@@ -100,7 +100,8 @@ export const skills = (home: string): (readonly [string, string])[] => [SKILLS, 
 /** What a skill is for: the description in its SKILL.md's front matter, plain, quoted or folded. */
 export function purpose(dir: string, key = 'description'): string {
   const matter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(resolve(dir, SKILL), 'utf8'))?.[1] ?? '';
-  const match = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(matter);
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`^${escaped}:[ \\t]*(.*)$`, 'm').exec(matter);
   if (!match) return '';
   const said = match[1]!.trim();
   if (/^[>|][-+]?$/.test(said)) {
