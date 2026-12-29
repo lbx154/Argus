@@ -595,9 +595,9 @@ export class Flow {
         }
         break;
       case 'planner': case 'manager': {
-        if (typeof task.place === 'object') await this.stopTask(project, task);
+        const stopped = typeof task.place === 'object' ? await this.stopTask(project, task) : true;
         if (task.status !== 'open') return;
-        const finish = this.stageClose(project, task, role, letter);
+        const finish = this.stageClose(project, task, role, letter, stopped);
         const queued = finish(warning => {
           const suffix = verdict(task) + (warning ? `\n\n${warning}` : '');
           const result = handedTo(role, task, letter) + suffix;
@@ -720,18 +720,23 @@ export class Flow {
   private readonly running = new Set<string>();
   /** A withdrawal ends the task's pending waits as well as its running CLIs. */
   private readonly taskStops = new WeakMap<Task, AbortController>();
-  private readonly closingTasks = new WeakMap<Task, Promise<void>>();
+  private readonly closingTasks = new WeakMap<Task, Promise<boolean>>();
 
   /** Revoke access immediately while leaving the task open until its result can be saved with the close. */
-  private stopTask(project: Project, task: Task): Promise<void> {
+  private stopTask(project: Project, task: Task): Promise<boolean> {
     let closing = this.closingTasks.get(task);
     if (!closing) {
       const prefix = `${project.id}/${task.id}.`;
       closeLetterbox(prefix);
       // Capture the active CLIs before the abort removes them from the session registry.
-      closing = (this.callAgent.close?.(prefix) ?? Promise.resolve()).catch(error => {
-        process.stderr.write(`${project.id}/${task.id}: could not close the task sessions: ${String(error)}\n`);
-      });
+      closing = (async () => {
+        if (!this.callAgent.close) return ![...this.running].some(session => session.startsWith(prefix));
+        try { await this.callAgent.close(prefix); return true; }
+        catch (error) {
+          process.stderr.write(`${project.id}/${task.id}: could not close the task sessions: ${String(error)}\n`);
+          return false;
+        }
+      })();
       this.closingTasks.set(task, closing);
       this.taskStops.get(task)?.abort();
     }
@@ -789,9 +794,10 @@ export class Flow {
     const handoff = (await this.call(project, 'planner', null, () => plannerPrompt(project), { planner_inputs: taken }))?.handoff;
     if (!handoff) return;
     const { to, letters, tasks } = handoff;
+    const stopped = new Map<Task, boolean>();
     if (to === 'engineer') {
       const withdrawals = openTasks(project).filter(task => tasks?.some(item => item.withdraw && item.task === task.id));
-      const stopping = withdrawals.map(task => this.stopTask(project, task));
+      const stopping = withdrawals.map(async task => { stopped.set(task, await this.stopTask(project, task)); });
       // A withdrawn process may finish writing as it stops. Drain it before making the plan visible.
       if (withdrawals.some(task => typeof task.place === 'object')) await Promise.all(stopping);
     }
@@ -835,7 +841,7 @@ export class Flow {
         } else if (withdraw) {
           const task = openTasks(project).find(task => task.id === id);
           if (task) {
-            const finish = this.stageClose(project, task, 'planner', letter);
+            const finish = this.stageClose(project, task, 'planner', letter, stopped.get(task) ?? false);
             afterSave.push(() => { finish(); });
           }
           else this.returnLetter(project, 'planner', id, letter);
@@ -1205,7 +1211,7 @@ export class Flow {
 
   /** Queue the unread mail with the change of holder. Commit the close only once
    * its caller has queued the result, before notifying anyone. */
-  private stageClose(project: Project, task: Task, from: Role, letter: string):
+  private stageClose(project: Project, task: Task, from: Role, letter: string, stopped: boolean):
     (queueResult?: (warning: string | undefined) => ManagerLetter) => ManagerLetter | undefined {
     const returned: ManagerLetter[] = [];
     for (const note of task.unread ?? []) {
@@ -1219,11 +1225,14 @@ export class Flow {
     Object.assign(task, { status: established ? 'closed' : 'unestablished', note: { from, text: letter } });
     // Revoke access now. A later write of this plan or any of its events can fail.
     void this.stopTask(project, task);
-    return queueResult => {
-      let worktree: FlowEvent | undefined;
-      let warning: string | undefined;
-      if (typeof task.place === 'object') {
-        const { dir } = task.place;
+    let worktree: FlowEvent | undefined;
+    let warning: string | undefined;
+    if (typeof task.place === 'object') {
+      const { dir } = task.place;
+      if (!stopped) {
+        warning = `Argus could not confirm that task ${task.id}'s sessions stopped. The worktree check may be incomplete. Inspect ${dir} before relying on the workspace result.`;
+        worktree = { type: 'task.worktree', task: task.id, dir, error: 'Task sessions did not confirm stopping.' };
+      } else {
         try {
           const deleted = forgetWorktree(project.workdir, dir);
           worktree = { type: 'task.worktree', task: task.id, dir, ...deleted ? { removed: true } : { kept: true } };
@@ -1234,9 +1243,14 @@ export class Flow {
           warning = `Argus could not check task ${task.id}'s worktree at ${dir} for undelivered changes. Inspect it before relying on the workspace result.`;
         }
       }
+    }
+    if (warning) {
+      task.worktreeWarning = warning;
+      if (from === 'planner') returned.push(this.queueManager(project, warning));
+    }
+    return queueResult => {
       // The closing snapshot includes the result, its copy to the Manager, and any warning.
       const queued = queueResult?.(warning);
-      if (!queueResult && warning) returned.push(this.queueManager(project, warning));
       this.record(project, { type: 'task.closed', task: task.id, ...warning ? { worktreeWarning: warning } : {},
         ...task.status === 'unestablished' ? { unestablished: task.claim?.receipt?.detail || 'No independent acceptance.' } : {} });
       if (worktree) this.record(project, worktree);

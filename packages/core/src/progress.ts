@@ -71,8 +71,9 @@ const hours = (from: string, to: string, words: typeof WORDS[keyof typeof WORDS]
 };
 
 /** The worktrees of closed tasks that are still on the disk: their tasks can no longer delete them. */
-const leftBy = (project: Project): { id: string; dir: string }[] => project.tasks.flatMap(task =>
-  task.status !== 'open' && typeof task.place === 'object' && existsSync(task.place.dir) ? [{ id: task.id, dir: task.place.dir }] : []);
+const leftBy = (project: Project) => project.tasks.flatMap(task =>
+  task.status !== 'open' && typeof task.place === 'object' && existsSync(task.place.dir)
+    ? [{ id: task.id, dir: task.place.dir, warning: task.worktreeWarning }] : []);
 
 /** What a folder holds on the disk, in bytes, read without holding up the work; what cannot be read counts nothing. */
 async function sizeOf(dir: string): Promise<number> {
@@ -131,7 +132,10 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     '| --- | --- | --- | --- | --- | --- |',
     ...[...open, ...closed].map(row),
     ...left.length ? ['', `## ${words.left}`, '', words.leftWhy, '', ...left.map(({ id, dir }) => `- ${id}: ${sizes.has(dir) ? `${size(sizes.get(dir)!)}, ` : ''}${dir}`),
-      ...left.flatMap(({ id }) => board.worktreeWarnings.has(id) ? ['', board.worktreeWarnings.get(id)!] : []),
+      ...left.flatMap(({ id, warning }) => {
+        const notice = warning ?? board.worktreeWarnings.get(id);
+        return notice ? ['', notice] : [];
+      }),
       ...left.length > 1 && left.every(({ dir }) => sizes.has(dir)) ? ['', `${words.total}: ${size(left.reduce((sum, { dir }) => sum + sizes.get(dir)!, 0))}`] : []] : [],
     '',
     `## ${words.said}`,

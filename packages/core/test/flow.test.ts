@@ -14,6 +14,7 @@ import { words } from './helpers/words.js';
 import { packsHome, refusedPrompt, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
+import { makeWorktree } from '../src/worktrees.js';
 
 /** One scripted turn: the role expected, and the letter it ends with (no `to`: none). */
 interface Step {
@@ -1655,6 +1656,45 @@ function checkout(dir: string): void {
   git('add', '-A');
   git('commit', '-q', '-m', 'start');
 }
+
+for (const withdraw of [false, true]) test(`an unconfirmed worktree stop survives ${withdraw ? 'a withdrawal event write failure' : 'normal task closure'}`, async t => {
+  const { home, store, flow, id, callAgent, requests } = await setup(t, withdraw ? [
+    { role: 'planner', to: 'engineer', letters: ['Stop t1.'], tasks: [{ task: 't1', after: [], withdraw: true }] },
+  ] : [{ role: 'engineer', to: 'manager', letter: 'Result ready.' }, report]);
+  checkout(home);
+  const place = makeWorktree(home, 't1');
+  flow.edit(id, project => {
+    Object.assign(project, { status: 'stopped' });
+    project.tasks.push({ id: 't1', title: 'Result', objective: 'Write the result', from: 'planner', status: 'open', holder: 'engineer', note: null, place });
+    if (withdraw) {
+      project.questions.push({ role: 'engineer', task: 't1', question: 'Can I proceed?' });
+      project.inbox.push('Withdraw this task.');
+    }
+  });
+  callAgent.close = async () => { throw new Error('test close failure'); };
+  if (withdraw) {
+    const append = store.append.bind(store);
+    t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+      if (event.type === 'task.closed') throw new Error('test event append failure');
+      append(key, event);
+    });
+  }
+  flow.resume(id);
+  await flow.settled(id);
+
+  const saved = store.load(id);
+  const reason = /could not confirm.*stopped.*check may be incomplete/i;
+  assert.equal(saved.tasks[0]?.status, 'closed');
+  assert.ok(existsSync(place.dir));
+  assert.match(saved.tasks[0]?.worktreeWarning ?? '', reason);
+  assert.match(progressMap(store, saved, 0, []).tasks.find(task => task.id === 't1')?.latest_action?.text ?? '', reason);
+  assert.match(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), reason);
+  if (withdraw) {
+    assert.ok(saved.forManager?.some(letter => typeof letter !== 'string' && reason.test(letter.text)));
+  } else {
+    assert.ok(requests.some(request => request.role === 'manager' && reason.test(request.prompt)));
+  }
+});
 
 test('a task that begins while another works in a git workspace works in a worktree of its own, and the Planner is told so', async t => {
   let release = (): void => {};

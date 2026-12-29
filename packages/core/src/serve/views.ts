@@ -749,9 +749,11 @@ function foldMap(reading: MapReading, event: Recorded, line: number): void {
 export function taskPresentation(reading: MapReading, project: Project, id: string, preview = false) {
   const question = asked(project, id);
   const action = question ? undefined : reading.actions.get(id);
+  const warning = reading.closed.has(id) ? undefined : project.tasks.find(task => task.id === id)?.worktreeWarning;
   const request = [...reading.qa.values()].find(card => card.id === reading.follows.get(id));
   return {
-    latest_action: action ? { role: action.role, text: preview ? action.preview : action.text, ts: action.ts } : undefined,
+    latest_action: warning ? { role: 'argus', text: preview ? mapExcerpt(warning) : warning, ts: action?.ts ?? reading.added.get(id) ?? seconds(project.created) }
+      : action ? { role: action.role, text: preview ? action.preview : action.text, ts: action.ts } : undefined,
     result_paths: reading.closed.has(id) && !project.tasks.some(task => task.id === id && task.status === 'unestablished') ? request?.result_paths ?? [] : [],
   };
 }
