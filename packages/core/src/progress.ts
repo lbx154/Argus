@@ -3,7 +3,7 @@
 // by each event after, and written by nothing else.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FlowEvent, Project, Store } from './store.js';
@@ -153,6 +153,19 @@ export class Progress {
   private readonly measuring = new Map<string, Promise<void>>();
 
   constructor(private readonly store: Store) {}
+
+  /** After an interrupted write, the snapshot and journal can be newer than the page. */
+  restore(project: Project): void {
+    const dir = this.store.dir(project.id);
+    const page = join(dir, 'PROGRESS.md');
+    const modified = (file: string) => statSync(file, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+    const written = modified(page);
+    const events = modified(join(dir, 'events.jsonl'));
+    if (written === undefined && events === undefined && !project.tasks.some(task => task.worktreeWarning)) return;
+    const saved = modified(join(dir, 'project.json'));
+    if (written !== undefined && written > (saved ?? 0n) && written > (events ?? 0n)) return;
+    writeFileSync(page, render(project, this.read(project), new Date().toISOString(), this.sizes));
+  }
 
   /** Takes an event just recorded and rewrites the project's PROGRESS.md. */
   note(project: Project, event: FlowEvent): void {

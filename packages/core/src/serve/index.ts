@@ -16,6 +16,7 @@ import corePackage from '../../package.json' with { type: 'json' };
 import { rewritePrompt } from '../prompts.js';
 import { unsandboxedReason } from '../agent/sandbox.js';
 import { credentials, saveCredentials } from '../credentials.js';
+import { Progress } from '../progress.js';
 import { PROJECT_ID, asker, effortOf, inherited, modelOf, usageHeld, type Project, type Store } from '../store.js';
 import type { Backend, CallAgent } from '../types.js';
 import { attached, attachedFile, attachments } from './attachments.js';
@@ -507,7 +508,11 @@ export async function serve(options: ServeOptions): Promise<Served> {
   // Work a shutdown cut off goes on, the Manager's answer to a message too; what the operator stopped
   // stays stopped, a message being answered in it included, as if stopped again; a failure waits for
   // the operator.
-  for (const { id, status, forManager } of store.list()) {
+  const progress = new Progress(store);
+  for (const project of store.list()) {
+    const { id, status, forManager } = project;
+    try { progress.restore(project); }
+    catch (error) { process.stderr.write(`${id}: could not rebuild the progress page: ${String(error)}\n`); }
     if (status === 'working' || forManager?.length && status !== 'stopped' && status !== 'failed') runs.resume(id);
   }
   daily.arm();
