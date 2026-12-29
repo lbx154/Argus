@@ -45,10 +45,9 @@ holds automatic work, including timed messages. The session and reported usage r
 receipt in `usage.failed` outside the Manager's conversation. Inspect storage and the call record
 before resuming. No file-based recovery can guarantee persistence when every write fails.
 
-For a project with a spending limit, `project.json` also retains `usageHighWater`. The receipt
-count and recorded costs, rounded per receipt to a billionth of a dollar, must both reach the
-last saved levels before dispatch. Older snapshots with a dollar-valued `spent` are converted
-to `spentNanoUsd` after a successful check.
+For a project with a spending limit, `project.json` retains `usageHighWater` with `receipts` and
+`spentNanoUsd`. The receipt count and recorded costs, rounded per receipt to a billionth of a
+dollar, must both reach the last saved levels before dispatch.
 
 If the watermark is damaged, stop Argus and copy the project's `project.json` and any remaining
 `usage.jsonl` to a dated backup. Recover missing receipts from a trusted ledger backup and

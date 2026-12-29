@@ -22,16 +22,12 @@ export function projectSpending(project: Project, usageFile: string): { spent: n
   if (!project.tasks.some(task => (task.claim?.limits?.usd ?? 0) > 0)) return { spent: 0 };
   const reason = (detail: string) => ({ error: `This project has a spending limit, but Argus ${detail}. Check or repair usage.jsonl, then click Resume.` });
   const saved: unknown = project.usageHighWater;
-  let minimumReceipts = 0, minimumSpend = 0, legacy = false;
+  let minimumReceipts = 0, minimumSpend = 0;
   if (saved !== undefined) {
     const invalid = { error: 'Argus found an invalid saved usage high-water record. Reconcile usage.jsonl and restore the last verified usageHighWater in project.json before clicking Resume.' };
-    if (!isJsonObject(saved) || !validCount(saved.receipts)) return invalid;
-    legacy = Object.hasOwn(saved, 'spent');
-    if (legacy && Object.hasOwn(saved, 'spentNanoUsd')) return invalid;
-    const units = legacy && validCost(saved.spent) ? nanoUsd(saved.spent) : saved.spentNanoUsd;
-    if (!validCount(units)) return invalid;
+    if (!isJsonObject(saved) || Object.keys(saved).length !== 2 || !validCount(saved.receipts) || !validCount(saved.spentNanoUsd)) return invalid;
     minimumReceipts = saved.receipts;
-    minimumSpend = units;
+    minimumSpend = saved.spentNanoUsd;
   }
   let contents = '';
   try { contents = readFileSync(usageFile, 'utf8'); }
@@ -57,7 +53,7 @@ export function projectSpending(project: Project, usageFile: string): { spent: n
   if (receipts < minimumReceipts || recorded < minimumSpend) {
     return reason('found that the usage ledger has less recorded spend or fewer receipts than previously recorded');
   }
-  const highWater = legacy || receipts > minimumReceipts || recorded > minimumSpend ? { receipts, spentNanoUsd: recorded } : undefined;
+  const highWater = receipts > minimumReceipts || recorded > minimumSpend ? { receipts, spentNanoUsd: recorded } : undefined;
   return { spent: unpriced ? null : spent, ...highWater ? { highWater } : {} };
 }
 

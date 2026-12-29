@@ -236,11 +236,7 @@ test('a capped project remembers its usage across ledger loss, truncation and re
 
 test('reordering priced receipts preserves a capped project’s saved balance', async t => {
   const { flow, id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
-  // The old snapshot saved the floating-point sum of these receipts in their original order.
-  const project = store.load(id);
-  Object.assign(project, { usageHighWater: { receipts: 3, spent: .1 + .2 + .3 } });
-  store.save(project);
-  for (const costs of [[.3, .2, .1], [.1, .2, .3]]) {
+  for (const costs of [[.1, .2, .3], [.3, .2, .1]]) {
     writeFileSync(usageFile, costs.map(cost_usd => JSON.stringify({ cost_usd })).join('\n') + '\n');
     await flow.say(id, 'Check the reordered ledger');
     assert.equal((await flow.settled(id)).status, 'idle');
@@ -251,8 +247,9 @@ test('reordering priced receipts preserves a capped project’s saved balance', 
   assert.equal(requests.length, 3);
 });
 
-for (const marker of [{}, null, { receipts: '3', spent: '0.6' }, { receipts: 1.5, spent: .6 },
-  { receipts: -1, spent: .6 }, { receipts: 3, spent: -1 }, { receipts: 3, spent: Infinity }]) {
+for (const marker of [{}, null, { receipts: '3', spentNanoUsd: '600000000' }, { receipts: 1.5, spentNanoUsd: 600_000_000 },
+  { receipts: -1, spentNanoUsd: 600_000_000 }, { receipts: 3, spentNanoUsd: -1 }, { receipts: 3, spentNanoUsd: Infinity },
+  { receipts: 3, spent: .6 }]) {
   test(`a capped project holds with a missing ledger and invalid watermark ${JSON.stringify(marker)}`, async t => {
     const { id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
     const paid = [0.1, 0.2, 0.3].map(cost_usd => JSON.stringify({ cost_usd })).join('\n') + '\n';
