@@ -7,7 +7,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync,
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { modelPriceFor } from '@argus/runtime';
-import { effortOf, modelOf, type Project, type Store } from '../store.js';
+import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, type Project, type Store } from '../store.js';
 import { BACKENDS, ROLES, type Backend } from '../types.js';
 import { HttpError, type Handler } from './index.js';
 import type { Runs } from './runs.js';
@@ -37,6 +37,12 @@ const SETTINGS: Record<string, (work: Project, value: string) => void> = {
     const value = /^\d+$/.test(tokens) ? Number(tokens) : NaN;
     if (!(value >= 20000)) throw new HttpError(400, `ARGUS_SKILL_FRESH_SESSION_TOKENS is a whole number of tokens, at least 20000: ${tokens}`, 'invalid_fresh_session_tokens');
     work.freshAt = value;
+  },
+  ARGUS_SKILL_NO_PROGRESS_TURNS: (work, turns) => {
+    if (!turns) { delete work.noProgressLimit; return; }
+    const value = /^\d+$/.test(turns) ? Number(turns) : NaN;
+    if (!Number.isSafeInteger(value) || value < 1) throw new HttpError(400, 'ARGUS_SKILL_NO_PROGRESS_TURNS must be a positive whole number', 'invalid_no_progress_turns');
+    work.noProgressLimit = value;
   },
   // Where Argus pushes the workspace's branches and its page of the work: a GitHub owner/repo or a git URL; '' nowhere.
   ARGUS_PUBLISH_REMOTE: (work, remote) => {
@@ -124,14 +130,15 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
       const work = project(id!);
       const { backend, model } = work;
       const source = (value: unknown) => value ? 'persisted' : 'default';
-      const knob = (name: string, value: string) => ({ name, group: 'Runtime', value, source: source(value), saved: value, default: '', doc: '' });
+      const knob = (name: string, saved: string, fallback = '') => ({ name, group: 'Runtime', value: saved || fallback, source: source(saved), saved, default: fallback, doc: '' });
       return {
         schema_version: 1, generated_at_utc: new Date().toISOString(),
         roles: ROLES.map(role => ({
           role, backend, backend_label: BACKEND_LABELS[backend], backend_source: 'persisted', model: modelOf(work, role) ?? '', model_source: source(modelOf(work, role)),
           reasoning_effort: effortOf(work, role) ?? null, reasoning_effort_source: source(effortOf(work, role)), description: '',
         })),
-        operator_knobs: [knob('ARGUS_SKILL_RUNNER_BACKEND', backend), knob('ARGUS_SKILL_MODEL', model ?? ''), knob('ARGUS_SKILL_FRESH_SESSION_TOKENS', work.freshAt ? String(work.freshAt) : ''), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
+        operator_knobs: [knob('ARGUS_SKILL_RUNNER_BACKEND', backend), knob('ARGUS_SKILL_MODEL', model ?? ''), knob('ARGUS_SKILL_FRESH_SESSION_TOKENS', work.freshAt ? String(work.freshAt) : ''),
+          knob('ARGUS_SKILL_NO_PROGRESS_TURNS', work.noProgressLimit ? String(work.noProgressLimit) : '', String(DEFAULT_NO_PROGRESS_LIMIT)), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
         how_to_change: [], backends: BACKEND_LABELS,
       };
     }],
@@ -150,7 +157,7 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
     ['POST', /^\/api\/projects\/([^/]+)\/config\/set$/, async ({ params: [id], body }) => {
       const { name, value } = await body();
       const set = SETTINGS[String(name ?? '').trim().toUpperCase()];
-      if (!set) throw new HttpError(400, `${String(name)} is not a setting of this project: it has one backend for every role, a model and an effort (ARGUS_SKILL_MODEL, ARGUS_SKILL_REASONING_EFFORT), a role's own (ARGUS_SKILL_<ROLE>_MODEL, ARGUS_SKILL_<ROLE>_REASONING_EFFORT), the context past which a session is replaced by a fresh one (ARGUS_SKILL_FRESH_SESSION_TOKENS), and where the project is published (ARGUS_PUBLISH_REMOTE)`, 'invalid_setting');
+      if (!set) throw new HttpError(400, `${String(name)} is not a setting of this project: it has one backend for every role, a model and an effort (ARGUS_SKILL_MODEL, ARGUS_SKILL_REASONING_EFFORT), a role's own (ARGUS_SKILL_<ROLE>_MODEL, ARGUS_SKILL_<ROLE>_REASONING_EFFORT), the context past which a session is replaced by a fresh one (ARGUS_SKILL_FRESH_SESSION_TOKENS), the turns without new progress before a pause (ARGUS_SKILL_NO_PROGRESS_TURNS), and where the project is published (ARGUS_PUBLISH_REMOTE)`, 'invalid_setting');
       const given = String(value ?? '').trim();
       const word = /^(auto|default)?$/i.test(given) ? '' : given;
       // Given to the backend's command line as one argument: never an option of its own.

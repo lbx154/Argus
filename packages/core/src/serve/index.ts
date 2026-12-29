@@ -128,7 +128,8 @@ export async function serve(options: ServeOptions): Promise<Served> {
     });
   };
   const wake = (id: string, text: string): void => {
-    if (usageHeld(store.load(id))) return;
+    const project = store.load(id);
+    if (project.progressHold || usageHeld(project)) return;
     void runs.message(id, text, randomUUID(), () => {}).then(frame => {
       if (frame.type === 'error') process.stderr.write(`${id}: the operator's timed message was not answered: ${String(frame.error)}\n`);
     });

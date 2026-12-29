@@ -12,9 +12,9 @@ import type { Backend, Role, Step, Usage } from './types.js';
 
 /** `idle`: no letter is waiting for anyone but the operator; `asking`: nothing goes on but what
  * waits for the operator's answers; `failed`: nothing goes on but what waits for the operator to
- * resume failed turns; `stopped`: the operator stopped the work, and no turn starts till they
- * resume it or ask the Manager for more. */
+ * resume failed turns; `stopped`: work waits for the operator after a Stop or a pause for lack of progress. */
 export type Status = 'working' | 'asking' | 'stopped' | 'failed' | 'idle';
+export const DEFAULT_NO_PROGRESS_LIMIT = 32;
 /** A task opens with a letter to the Engineer and closes with a letter from it, or from its
  * Reviewer, to anyone but the two of them. */
 export type TaskStatus = 'open' | 'closed' | 'unestablished';
@@ -91,6 +91,10 @@ export interface Project {
   /** Tokens of context past which a role's session is replaced by a fresh one, which searches the old
    * one's record for what it needs instead of reading it all again at every step; absent, never. */
   freshAt?: number;
+  /** Consecutive turns without new work allowed for a role on one task, or for the Manager or Planner. */
+  noProgressLimit?: number;
+  /** Why the project stopped dispatching until the operator explicitly resumes it. */
+  progressHold?: string;
   /** Each session's context at its last step, by the session's key, as its backend reported it. */
   contexts?: Record<string, number>;
   /** Where the project is published: a GitHub `owner/repo` or a git URL; Argus pushes the workspace's

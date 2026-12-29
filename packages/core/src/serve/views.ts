@@ -212,7 +212,7 @@ export function webEvents(events: Recorded[], fold: Fold = newFold()): EventMsg[
         break;
       }
       case 'status':
-        if (event.status === 'failed') row('life.status', { operator_alert: true, text: event.error ?? 'The work stopped.' });
+        if (event.status === 'failed' || event.status === 'stopped' && event.error) row('life.status', { operator_alert: true, text: event.error ?? 'The work stopped.' });
         break;
     }
   }
@@ -626,7 +626,7 @@ export function projectRow(store: Store, project: Project, live: Live): ProjectR
     workdir: project.workdir, last_active: lastActive(store, project.id),
     daemon_alive: since !== null, daemon_pid: since === null ? null : process.pid,
     work_status: projectStatus(project, live, reading.activityAt),
-    last_message: project.status === 'failed' ? project.error ?? '' : reading.lastReply,
+    last_message: project.progressHold ?? (project.status === 'failed' ? project.error ?? '' : reading.lastReply),
     spend_usd: summary.cost_usd, spend_status: summary.pricing_status as NonNullable<ProjectRow['spend_status']>,
     ...project.chief ? { chief: true } : {}, repeat: project.repeat ?? null, every: project.every ?? null, on_rest: project.onRest ?? null,
   };

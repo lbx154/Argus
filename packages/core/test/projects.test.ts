@@ -103,7 +103,18 @@ test('a project has its own backend, model and effort, which the settings change
   const config = await get<Config>(`${P}/config`);
   assert.deepEqual(config.roles.map(role => [role.role, role.backend, role.model, role.reasoning_effort]),
     ['manager', 'planner', 'engineer', 'reviewer'].map(role => [role, 'codex', '', null]));
-  assert.deepEqual(config.operator_knobs.map(knob => [knob.name, knob.value]), [['ARGUS_SKILL_RUNNER_BACKEND', 'codex'], ['ARGUS_SKILL_MODEL', ''], ['ARGUS_SKILL_FRESH_SESSION_TOKENS', ''], ['ARGUS_PUBLISH_REMOTE', '']]);
+  assert.deepEqual(config.operator_knobs.map(knob => [knob.name, knob.value]), [
+    ['ARGUS_SKILL_RUNNER_BACKEND', 'codex'], ['ARGUS_SKILL_MODEL', ''], ['ARGUS_SKILL_FRESH_SESSION_TOKENS', ''],
+    ['ARGUS_SKILL_NO_PROGRESS_TURNS', '32'], ['ARGUS_PUBLISH_REMOTE', ''],
+  ]);
+  for (const value of ['0', '1.5', '1e2', '99999999999999999999']) {
+    assert.equal((await set('ARGUS_SKILL_NO_PROGRESS_TURNS', value)).status, 400, value);
+  }
+  assert.equal((await set('ARGUS_SKILL_NO_PROGRESS_TURNS', '40')).status, 200);
+  assert.equal(store.load(sid).noProgressLimit, 40);
+  assert.equal((await get<Config>(`${P}/config`)).operator_knobs.find(knob => knob.name === 'ARGUS_SKILL_NO_PROGRESS_TURNS')?.value, '40');
+  assert.equal((await set('ARGUS_SKILL_NO_PROGRESS_TURNS', 'default')).status, 200);
+  assert.equal(store.load(sid).noProgressLimit, undefined);
   // Where the project is published is a GitHub owner/repo or a git URL, never an option.
   assert.equal((await set('ARGUS_PUBLISH_REMOTE', 'nowhere')).status, 400);
   assert.equal((await set('ARGUS_PUBLISH_REMOTE', '')).status, 200);

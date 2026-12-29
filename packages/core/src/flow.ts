@@ -16,7 +16,7 @@ import type { UploadedAttachment } from '@argus/contracts';
 import { allowance, projectSpending } from './allowance.js';
 import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
-import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
+import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { keep, titleOf, under } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
@@ -76,6 +76,24 @@ interface Watch {
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
 
+interface TurnProgress {
+  quiet: number;
+  seen: Set<string>;
+}
+
+/** A role can edit the same file again. Remember recent commands and conclusions to catch repeated turns. */
+function noteProgress(progress: TurnProgress, commands: Set<string>, conclusions: string[], edited: boolean): void {
+  const observations = conclusions.map(text => text.trim()).filter(Boolean);
+  if (commands.size) observations.push(`Commands: ${JSON.stringify([...commands].sort())}`);
+  let novel = edited;
+  for (const observation of observations) {
+    if (!progress.seen.delete(observation)) novel = true;
+    progress.seen.add(observation);
+  }
+  while (progress.seen.size > 256) progress.seen.delete(progress.seen.values().next().value!);
+  progress.quiet = novel ? 0 : progress.quiet + 1;
+}
+
 /** Waits, or stops waiting when the work is interrupted. */
 /** How many times a turn that ended without its form goes back before it counts as failed. */
 const NUDGES = 3;
@@ -96,6 +114,8 @@ export class Flow {
   private readonly looks = new Map<string, Set<Promise<void>>>();
   /** Each project's last Manager turn, which its next one follows. */
   private readonly managing = new Map<string, Promise<unknown>>();
+  /** Consecutive quiet turns are counted for each role on its own work, across backend sessions. */
+  private readonly turnProgress = new WeakMap<Project, Map<string, TurnProgress>>();
 
   constructor(readonly store: Store, private readonly callAgent: CallAgent, private readonly options: FlowOptions = {}) {
     this.progress = new Progress(store);
@@ -275,7 +295,7 @@ export class Flow {
     // A message to a stopped project takes the place of the operator's the stop left unanswered, not
     // of one sent since that a Manager turn is taking; the team's letters wait for Resume.
     const taking = (this.handing.get(project) ?? []).map(entry => entry.letter);
-    const replaced = !saved && project.status === 'stopped' ? (project.forManager ?? []).filter(letter => typeof letter !== 'string' && !letter.input_id && !taking.includes(letter)) : [];
+    const replaced = !saved && project.status === 'stopped' && !project.progressHold ? (project.forManager ?? []).filter(letter => typeof letter !== 'string' && !letter.input_id && !taking.includes(letter)) : [];
     if (replaced.length) project.forManager = project.forManager!.filter(letter => !replaced.includes(letter));
     // The project's request is its first message, or the one that took that one's place.
     if (!project.request || replaced.some(letter => typeof letter !== 'string' && letter.request_id === project.requestId)) {
@@ -317,6 +337,10 @@ export class Flow {
   /** Carry on where the work stopped: after the operator stopped it, an interruption, or a failed call the operator retries. */
   resume(id: string): void {
     const project = this.project(id);
+    if (project.progressHold) {
+      delete project.progressHold;
+      this.turnProgress.delete(project);
+    }
     if (project.status === 'stopped') this.status(project, 'working');
     this.retry(project);
     this.run(project);
@@ -665,7 +689,7 @@ export class Flow {
 
   /** A look that failed holds nothing up: the Engineer hears of it, and goes on. */
   private async lookFailed(project: Project, task: Task): Promise<void> {
-    if (task.status === 'open' && !this.closingTasks.has(task)) await this.taskLetter(project, 'reviewer', task.id, 'The look you asked for failed before the Reviewer wrote back. Go on; ask again if you still need it.');
+    if (!project.progressHold && task.status === 'open' && !this.closingTasks.has(task)) await this.taskLetter(project, 'reviewer', task.id, 'The look you asked for failed before the Reviewer wrote back. Go on; ask again if you still need it.');
   }
 
   /** A letter to the Manager stays in the record until a Manager turn takes it. */
@@ -728,6 +752,7 @@ export class Flow {
   private readonly handing = new Map<Project, Array<{ letter: ManagerLetter; done: Promise<unknown> }>>();
 
   private async handOver(project: Project, letter: ManagerLetter): Promise<HandOff | null> {
+    if (project.progressHold) return null;
     let finish = (): void => {};
     const entry = { letter, done: new Promise<void>(resolve => { finish = resolve; }) };
     const list = this.handing.get(project) ?? [];
@@ -904,10 +929,22 @@ export class Flow {
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const signal = this.turnSignal(task);
     const taskClosing = () => task && (task.status !== 'open' || this.closingTasks.has(task));
-    const cancelled = () => signal?.aborted || usageHeld(project) || taskClosing();
+    const cancelled = () => signal?.aborted || !!project.progressHold || usageHeld(project) || taskClosing();
     if (cancelled()) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
+    const byRole = this.turnProgress.get(project) ?? new Map<string, TurnProgress>();
+    this.turnProgress.set(project, byRole);
+    const progress = byRole.get(key) ?? { quiet: 0, seen: new Set<string>() };
+    byRole.set(key, progress);
+    const limit = project.noProgressLimit ?? DEFAULT_NO_PROGRESS_LIMIT;
+    if (!answers && progress.quiet >= limit) {
+      const location = task ? ` on ${task.id}` : '';
+      const reason = `The ${NAMES[role]}${location} made no new progress for ${progress.quiet} consecutive turns. Resume to continue.`;
+      project.progressHold = reason;
+      this.status(project, 'stopped', reason);
+      return null;
+    }
     // A session past the project's limit of context goes on in a fresh one, which searches the old one's record.
     const ran = project.contexts?.[key];
     if (task) this.inWorkspaceOnceDeleted(project, task);
@@ -923,6 +960,8 @@ export class Flow {
     }
     const resume = project.sessions[key];
     let stepped = false;
+    let edited = false;
+    const commands = new Set<string>();
     const where = task ? { task: task.id } : {};
     const dir = this.store.dir(project.id);
     const usageFile = join(dir, 'usage.jsonl');
@@ -970,7 +1009,7 @@ export class Flow {
         : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : prompt(resume !== undefined);
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
-        canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open') && !('error' in checkSpending()),
+        canRetry: () => !cancelled() && (stoppedQuestion || project.status !== 'stopped') && !('error' in checkSpending()),
         ...budget ? { onUsage: budget.update } : {},
         prompt: (budget ? budget.initial + '\n\n' : '') + (told ? reinstructed(standing, message) : message),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
@@ -979,7 +1018,13 @@ export class Flow {
         env: { ...withTools(packEnv(packs, project.workdir, { PATH: hostPath() }), toolsHome(this.store.home)), ...author(role, task) }, ...(modelOf(project, role) ? { model: modelOf(project, role)! } : {}),
         ...(effortOf(project, role) ? { effort: effortOf(project, role)! } : {}),
         ...(project.freshAt ? { freshAt: project.freshAt, ...role === 'engineer' ? { overflow: overflow(project.freshAt) } : {} } : {}), ...(resume ? { resume } : {}), ...(signal ? { signal } : {}), session: `${project.id}/${key}`,
-        ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, `${project.id}/${key}`), onStep: step => { stepped = true; this.record(project, { type: 'step', role, ...where, ...step }); },
+        ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, session),
+        onStep: step => {
+          stepped = true;
+          if (step.kind === 'edit') edited = true;
+          if (step.kind === 'command' && step.text.trim()) commands.add(step.text.trim());
+          this.record(project, { type: 'step', role, ...where, ...step });
+        },
         onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile,
       });
     } catch (thrown) {
@@ -1035,9 +1080,11 @@ export class Flow {
       const found = (handoff.open ?? []).map(path => [path, under(project.workdir, path)?.path] as const);
       const unseen = found.flatMap(([path, seen]) => seen ? [] : [path]);
       if (unseen.length && threadId && !refused) {
+        noteProgress(progress, commands, [], edited);
         return this.call(project, role, task, prompt, { ...turn, refused: `the operator cannot open ${unseen.join(', ')}: hand over files in the workspace, outside hidden folders` });
       }
       const open = [...new Set(found.flatMap(([, seen]) => seen ?? []))];
+      noteProgress(progress, commands, [...letters, ...(handoff.tell ?? []).map(item => item.letter), ...open], edited || Boolean(answers));
       // A result's files are kept as delivered, so that what the next delivery changes can be shown.
       const delivered = open.length ? { open, snapshots: keep(project, dir, open), title: titleOf(project, open[0]!) } : {};
       // An empty letter to oneself is a turn that had nothing to say: it is not recorded.
@@ -1047,6 +1094,7 @@ export class Flow {
     }
     // A turn Argus ended to give it its letters goes on at once, in its session, with them.
     if (forLetters) return this.call(project, role, task, prompt, turn);
+    if (completed) noteProgress(progress, commands, [], edited);
     // A turn that ended without its form goes back, in its session, saying why: some models end a turn on
     // a sentence about what they will do next. After a few, it is a failed turn.
     const nudged = turn.nudged ?? 0;
@@ -1224,8 +1272,21 @@ export class Flow {
     // A projection that cannot be written holds nothing up.
     if (event.type !== 'step') try { this.progress.note(project, event); } catch { /* rebuilt at the next event */ }
     if (event.type === 'task.closed' || event.type === 'status') this.publishSoon(project);
-    if (event.type === 'task.added') this.opened.set(`${project.id}/${event.task.id}`, Date.now());
+    if (event.type === 'task.added') {
+      this.opened.set(`${project.id}/${event.task.id}`, Date.now());
+      const progress = this.turnProgress.get(project)?.get(event.task.from);
+      if (progress) progress.quiet = 0;
+    }
     else if ('task' in event && typeof event.task === 'string') this.active.set(`${project.id}/${event.task}`, Date.now());
+    if (event.type === 'task.closed') {
+      const byRole = this.turnProgress.get(project);
+      byRole?.delete(`${event.task}.engineer`);
+      byRole?.delete(`${event.task}.reviewer`);
+      for (const role of ['manager', 'planner']) {
+        const progress = byRole?.get(role);
+        if (progress) progress.quiet = 0;
+      }
+    }
     this.watch(project, event);
     this.options.onEvent?.(event);
   }

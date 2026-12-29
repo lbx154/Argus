@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { AgentRequest, CallAgent, Role } from '../src/types.js';
 import { Store, type FlowEvent, type Project, type Question } from '../src/store.js';
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
-import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace } from '../src/serve/views.js';
+import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace, webEvents } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
 import { packsHome, refusedPrompt, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
@@ -105,6 +105,51 @@ const team = (requests: AgentRequest[]): AgentRequest[] => requests.filter(reque
 /** The Manager reads a copy of a task that closed to the Planner, and has nothing to change. */
 const noted: Step = { role: 'manager', to: 'manager', letter: 'The course holds.' };
 const report: Step = { role: 'manager', to: 'operator', letter: 'summary.py prints the totals; checked against data.csv.' };
+
+test('a repeating role pauses the project and Resume takes up the saved work', async t => {
+  const repeat: Step = { role: 'engineer', to: 'engineer', letter: 'Keep checking.', commands: ['node verify.mjs'] };
+  const { flow, store, id, callAgent, requests, events } = await setup(t, [
+    toEngineer, repeat, repeat, repeat,
+    { role: 'engineer', to: 'manager', letter: 'Verification is complete.' }, report, report,
+  ]);
+  flow.edit(id, project => Object.assign(project, { noProgressLimit: 2 }));
+
+  const stopped = await say(flow, id, 'Check the results');
+  assert.equal(stopped.status, 'stopped');
+  assert.match(stopped.error ?? '', /Engineer.*t1.*2 consecutive turns.*Resume/i);
+  assert.equal(stopped.tasks[0]?.status, 'open');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 3);
+  const saved = store.load(id);
+  assert.equal(daemon(saved, { since: null, calls: [], requests: [] }).resumable, true);
+  assert.ok(webEvents(readEvents(store, id)).some(event => event.type === 'life.status' && event.text === stopped.error));
+  assert.ok(events().some(event => event.type === 'status' && event.status === 'stopped' && event.error === stopped.error));
+
+  const restarted = new Flow(store, callAgent);
+  assert.equal(await restarted.say(id, 'Check one more result after Resume'), null);
+  assert.equal(requests.length, 4);
+  assert.equal(store.load(id).status, 'stopped');
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.equal(done.error, null);
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.ok(requests.filter(request => request.role === 'engineer').at(-1)?.resume);
+});
+
+test('new commands keep a long read-only search going', async t => {
+  const attempts = 40;
+  const { flow, id, requests } = await setup(t, [
+    toEngineer,
+    ...Array.from({ length: attempts }, (_, index): Step => ({
+      role: 'engineer', to: 'engineer', letter: '', commands: [`node search.mjs --seed ${index}`],
+    })),
+    { role: 'engineer', to: 'manager', letter: 'Finished the search.' }, report,
+  ]);
+  const done = await say(flow, id, 'Try the seeds');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, attempts + 1);
+});
 
 test('a project or task is named by the first sentence of its letter, not the paragraph it opens with', () => {
   assert.equal(title('撰写《一瞬与一地》硕士论文初稿，用户要求3万字以上。研究概要：以游客为主体；我已向用户询问材料。\n第二行'),

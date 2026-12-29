@@ -271,6 +271,13 @@ backend reported, whether it ended, was cut off or failed, except that every rev
 fresh session. When `argus` starts, the projects a shutdown cut off, still `working`, go on. The
 live event stream is server-sent events, in both runtimes.
 
+After 32 consecutive turns without new progress by one role on its task (or by the Manager or
+Planner), Argus pauses dispatch before that role's next turn. Reported file edits, new command
+activity, new hand-off conclusions, and changes to the task plan count as progress. The reason is
+recorded in the cockpit, turns already under way can finish, and Resume starts a new count. Set
+`ARGUS_SKILL_NO_PROGRESS_TURNS` in the project configuration API to change the limit. Set it to
+`default` to restore 32.
+
 Files attached to a message are uploaded as they are picked, small ones at once and a large one
 in parts, into the
 workdir's `.argus/attachments/<id>/`, out of the results; the message names their paths and the
