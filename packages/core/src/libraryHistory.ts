@@ -1,6 +1,5 @@
-// The team's library (skills/, wiki/, tools/) keeps its history in git: after each turn that changed
-// it, Argus commits what changed under the turn's name, so that what one task overwrote of another's
-// shows, and any change can be read back or undone. The repository is `.library.git` where the
+// The team's library (skills/, wiki/, tools/) keeps its history in git. After each turn Argus
+// commits the pending shared changes so they can be read back or undone. The repository is `.library.git` where the
 // library is, named so that git never finds it on its own: a workspace inside the state root stays
 // what it is, and the roles' git commands there never reach the library's history. It tracks the
 // three folders only; when the library is the state root itself, nothing else of it is in git.
@@ -17,7 +16,7 @@ export const LIBRARY_GIT = '.library.git';
 const EXCLUDE = '/*\n!/skills/\n!/wiki/\n!/tools/\n__pycache__/\n*.pyc\n';
 const AUTHOR = ['-c', 'user.name=Argus', '-c', 'user.email=argus@localhost', '-c', 'commit.gpgsign=false'];
 
-/** Commit what changed in the team's library, under `label` (who changed it, on which task, and why);
+/** Commit the pending shared library changes under `label`, which describes what triggered the checkpoint.
  * returns the commit, or null when nothing changed or git is not there. Never throws: history is kept
  * where it can be, and its absence stops no work. */
 export function keepLibrary(home: string, label: string): string | null {

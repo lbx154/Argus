@@ -11,7 +11,7 @@ import { Store, type FlowEvent, type Project, type Question } from '../src/store
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
 import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
-import { packsHome, refusedPrompt, SKILLS, wikiHome } from '../src/prompts.js';
+import { packsHome, refusedPrompt, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
 
@@ -589,6 +589,26 @@ test('a refused hand-off goes back to its writer once, in its session, with why'
   ]);
   assert.equal((await say(flow, id, 'Make me a CSV summary tool')).status, 'idle');
   assert.deepEqual([requests[2]?.resume, requests[2]?.prompt], ['engineer-2', refusal]);
+});
+
+test('a refused hand-off retry tells the resumed session about a newly added skill', async t => {
+  const { home, store, id, callAgent, requests } = await setup(t, [report, { role: 'manager' }, report, report]);
+  let turn = 0;
+  const flow = new Flow(store, async request => {
+    if (++turn === 2) {
+      const skill = join(skillsHome(home), 'new-team-skill');
+      mkdirSync(skill);
+      writeFileSync(join(skill, 'SKILL.md'), '---\ndescription: Check the result.\n---\n');
+    }
+    return callAgent(request);
+  });
+  await say(flow, id, 'first');
+  await say(flow, id, 'second');
+  await say(flow, id, 'third');
+  assert.equal(requests[2]!.resume, requests[1]!.resume);
+  assert.ok(requests[2]!.prompt.endsWith(refusal));
+  assert.match(requests[2]!.prompt, /new-team-skill: Check the result\./);
+  assert.doesNotMatch(requests[3]!.prompt, /new-team-skill/);
 });
 
 test('a turn that keeps ending without its form goes back three times in its session, then is a failed call: recorded, and nothing runs after it', async t => {
@@ -2283,6 +2303,31 @@ test('editing a wiki page does not give resumed sessions their standing instruct
   writeFileSync(join(wiki, 'pitfalls.md'), 'new\n');
   await say(flow, id, 'third');
   assert.match(requests[2]!.prompt, /^## Your standing instructions, as they now are[\s\S]*pitfalls\.md/);
+});
+
+test('library changes are saved in shared checkpoints after any role writes them', async t => {
+  const { home, store, id, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letter: 'Add the CSV summary.' },
+    { role: 'engineer', to: 'reviewer', letter: 'Added.' },
+    { role: 'reviewer', to: 'planner', letter: 'Accepted.' },
+    noted, { role: 'planner', to: 'manager', letter: 'Done.' }, report,
+  ]);
+  const written = new Set<Role>();
+  const flow = new Flow(store, async request => {
+    const { role } = request;
+    if (role !== 'engineer' && !written.has(role)) {
+      written.add(role);
+      writeFileSync(join(wikiHome(home), `${role}.md`), `A lesson from the ${role}.\n`);
+    }
+    return callAgent(request);
+  });
+  assert.equal((await say(flow, id, 'Build the summary')).status, 'idle');
+  for (const role of ['manager', 'planner', 'reviewer']) {
+    const log = spawnSync('git', [`--git-dir=${join(home, '.library.git')}`, 'log', '-1', '--format=%s', '--', `wiki/${role}.md`], { cwd: home, encoding: 'utf8' });
+    assert.equal(log.status, 0, log.stderr);
+    assert.match(log.stdout, new RegExp(`^Library checkpoint after ${role} `));
+  }
 });
 
 test("two looks at once on a task take turns in the task's one Reviewer session, and one that fails holds nothing up: the Engineer hears of it", async t => {

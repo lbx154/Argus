@@ -951,11 +951,13 @@ export class Flow {
       const protectDirs = openTasks(project)
         .flatMap(other => other !== task && typeof other.place === 'object' ? [other.place.dir] : []);
       const stoppedQuestion = role === 'manager' && project.status === 'stopped' && !!answers;
+      const message = turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false))
+        : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : prompt(resume !== undefined);
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
         canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open'),
         ...budget ? { onUsage: budget.update } : {},
-        prompt: (budget ? budget.initial + '\n\n' : '') + (turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false)) : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : told ? reinstructed(standing, prompt(true)) : prompt(resume !== undefined)),
+        prompt: (budget ? budget.initial + '\n\n' : '') + (told ? reinstructed(standing, message) : message),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
         readDirs: [project.chief ? join(this.store.home, 'projects') : dir, SKILLS, packsHome(this.store.home), ...TURN[role].access === 'write' ? [] : ready], writeDirs: [skillsHome(this.store.home), wikiHome(this.store.home), toolsHome(this.store.home), ...own ? [project.workdir] : [], ...TURN[role].access === 'write' ? ready : []],
         ...protectDirs.length ? { protectDirs } : {},
@@ -986,11 +988,8 @@ export class Flow {
     const forLetters = !completed && !signal?.aborted && !usageWriteFailed && !unpaid && waiting && await waiting;
     const used = usage && Object.values(usage).some(value => typeof value === 'number' && value > 0);
     if (context !== undefined) (project.contexts ??= {})[key] = context;
-    // What the turn changed of the team's library is kept, under its name, in the library's history.
-    if (TURN[role].access === 'write') {
-      const said = (handoff?.letters[0] ?? '').split('\n')[0]!.slice(0, 200);
-      keepLibrary(this.store.home, `${role}${task ? ` on ${task.id}` : ''} (${project.id})${said ? `: ${said}` : ''}`);
-    }
+    // The shared working tree can contain edits from several turns. Name the turn that triggered the checkpoint.
+    keepLibrary(this.store.home, `Library checkpoint after ${role}${task ? ` on ${task.id}` : ''} (${project.id})`);
     // A turn goes on next time in the session its backend reported, whether it ended, was cut off
     // or failed: its work is not done again. With none reported, or a new one whose turn failed before
     // a step, which holds no work and may hold the settings it failed on, the role starts afresh; and
