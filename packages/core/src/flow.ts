@@ -1006,7 +1006,6 @@ export class Flow {
     // length of each wiki page, which changes whenever anyone edits one; a new page still counts.
     const digest = createHash('sha256').update(standing.replace(/^Today is .*$|^\d+ logical CPUs.*$/gm, '').replace(/ \(\d+ lines\)/g, '')).digest('hex').slice(0, 16);
     const told = resume !== undefined && project.instructed?.[key] !== digest;
-    (project.instructed ??= {})[key] = digest;
     let result: AgentResult;
     const session = `${project.id}/${key}`;
     this.running.add(session);
@@ -1064,8 +1063,16 @@ export class Flow {
     // a step, which holds no work and may hold the settings it failed on, the role starts afresh; and
     // a session reset while the turn went on stays reset.
     if (project.sessions[key] === resume) {
-      if (threadId && (resume || completed || stepped || used || forLetters || usageWriteFailed || signal?.aborted)) project.sessions[key] = threadId;
-      else delete project.sessions[key];
+      if (threadId && (resume || completed || stepped || used || forLetters || usageWriteFailed || signal?.aborted)) {
+        project.sessions[key] = threadId;
+        // A new session receives its initial instructions as configuration. An update to a
+        // resumed session is part of the user prompt and stays pending until the call completes.
+        if (completed || resume === undefined) (project.instructed ??= {})[key] = digest;
+        else if (threadId !== resume && project.instructed) delete project.instructed[key];
+      } else {
+        delete project.sessions[key];
+        if (project.instructed) delete project.instructed[key];
+      }
     }
     // The project's model, left to the backend, is what a call without a model of its own reported.
     if (!project.model && model && !project.models?.[role]) {

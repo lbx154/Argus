@@ -657,6 +657,27 @@ test('a refused hand-off retry tells the resumed session about a newly added ski
   assert.doesNotMatch(requests[3]!.prompt, /new-team-skill/);
 });
 
+for (const failure of ['throws', 'cut'] as const) test(`a failed call leaves new standing instructions pending (${failure})`, async t => {
+  const { home, store, flow, id, requests } = await setup(t, [
+    report, { role: 'manager', ...failure === 'throws' ? { throws: 'version handshake failed' } : { cut: true } }, report, report,
+  ]);
+  await say(flow, id, 'Open the session');
+  const before = store.load(id).instructed?.manager;
+  const skill = join(skillsHome(home), 'verify-team-result');
+  mkdirSync(skill);
+  writeFileSync(join(skill, 'SKILL.md'), '---\ndescription: Check the result.\n---\n');
+
+  assert.equal((await say(flow, id, 'Use the new skill')).status, 'failed');
+  assert.match(requests[1]!.prompt, /verify-team-result/);
+  assert.equal(store.load(id).instructed?.manager, before);
+  flow.resume(id);
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.equal(requests[2]!.resume, requests[1]!.resume);
+  assert.match(requests[2]!.prompt, /verify-team-result/);
+  await say(flow, id, 'One more request');
+  assert.doesNotMatch(requests[3]!.prompt, /verify-team-result/);
+});
+
 test('a turn that keeps ending without its form goes back three times in its session, then is a failed call: recorded, and nothing runs after it', async t => {
   // Gemini on Copilot ends a turn on "I will now inspect ..." with no tool call; on virtiofs t13 the second such
   // turn held the task until the operator resumed it.
