@@ -79,8 +79,9 @@ export const codex: StartBackend = (request, { confined, schema }) => {
         const of = isJsonObject(params.turn) ? params.turn.id : params.turnId;
         if (own && turnId !== null && of !== undefined && of !== turnId) return false;
         const item = isJsonObject(params.item) ? params.item : {};
-        if (method === 'item/started' && item.type === 'commandExecution') onStep(used(item.type, item));
-        else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
+        if (method === 'item/started' && item.type === 'commandExecution') {
+          for (const step of used(item.type, item)) onStep(step);
+        } else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
           for (const { path } of item.changes.filter(isJsonObject)) onStep(typeof path === 'string' ? { kind: 'edit', text: path } : null);
         } else if (!own) return false;
         else if (method === 'thread/tokenUsage/updated' && now.onUsage && isJsonObject(params.tokenUsage)) {

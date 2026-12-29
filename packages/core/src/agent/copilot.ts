@@ -65,7 +65,7 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
       last = data;
       const calls = Array.isArray(data.toolRequests) ? data.toolRequests.filter(isJsonObject) : [];
       // What it thought first, as copilot sums it up, then what it says and runs.
-      return [thought([data.reasoningText]), said(data.content), ...calls.map(call => used(call.name, call.arguments))];
+      return [thought([data.reasoningText]), said(data.content), ...calls.flatMap(call => used(call.name, call.arguments))];
     } else if (event.type === 'tool.execution_complete') {
       const telemetry = isJsonObject(data.toolTelemetry) ? data.toolTelemetry : {};
       const metrics = isJsonObject(telemetry.metrics) ? telemetry.metrics : {};

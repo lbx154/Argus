@@ -266,6 +266,7 @@ if (cli === 'codex') {
       const message = (content, toolRequests = [], more = {}) => ({ type: 'assistant.message', data: { model: 'copilot-test', content, toolRequests, ...more } });
       emit(message('Working on it.', [{ name: 'bash', arguments: { command: 'npm test' } }, { name: 'view', arguments: { path: 'README.md' } },
         { name: 'edit', arguments: { path: 'parser.js' } }], { reasoningText: '**Reading the parser**' }));
+      if (scenario.rawPatch) emit(message('', [{ name: 'apply_patch', arguments: scenario.rawPatch }]));
       // Each tool call's telemetry carries the session's context as copilot measures it.
       emit({ type: 'tool.execution_complete', data: { toolTelemetry: { metrics: { context_current_tokens: 42000 } } } });
       emit(called ? message('', [{ toolCallId: 'call_1', name: 'hand_off', arguments: called, type: 'function' }]) : message(answer));

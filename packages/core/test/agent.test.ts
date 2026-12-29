@@ -428,6 +428,20 @@ test('a torn usage line cannot swallow the next priced call', async () => {
   assert.equal(JSON.parse(lines[1]!).cost_usd, 0.05);
 });
 
+test('copilot: a raw apply_patch request reports each file touched by the patch', async () => {
+  const rawPatch = [
+    '*** Begin Patch', '*** Update File: src/parser.js', '*** Move to: src/parse.js', '@@', '-before', '+after',
+    '*** Add File: notes and examples.md', '+*** Delete File: this is body text',
+    '*** Delete File: old.js', '*** Update File: src/parse.js', '@@', '-before', '+after', '*** End Patch',
+  ].join('\r\n');
+  const edits: string[] = [];
+  const result = await call('copilot', { output: handoff, rawPatch }, { onStep: step => {
+    if (step.kind === 'edit') edits.push(step.text);
+  } });
+  assert.equal(result.completed, true);
+  assert.deepEqual(edits, ['parser.js', 'src/parser.js', 'src/parse.js', 'notes and examples.md', 'old.js']);
+});
+
 test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {
   const session = 'p-edit/t1.engineer';
   t.after(() => callAgent.close!(session));

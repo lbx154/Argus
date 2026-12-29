@@ -25,10 +25,15 @@ export function writing(text: string): string {
   try { return letter === undefined ? '' : JSON.parse(`"${letter.replace(/\\u[0-9a-fA-F]{0,3}$/, '')}"`) as string; } catch { return ''; }
 }
 
-/** A tool call: the command it runs, or the file a tool for writing changes. */
-export function used(name: unknown, args: unknown): Step | null {
-  if (!isJsonObject(args)) return null;
-  if (typeof args.command === 'string') return { kind: 'command', text: args.command };
+/** A tool call: the command it runs, or the files it changes. */
+export function used(name: unknown, args: unknown): Step[] {
+  if (name === 'apply_patch' && typeof args === 'string') {
+    const paths = new Set([...args.matchAll(/^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$/gm)]
+      .map(match => match[1]!.trim()).filter(Boolean));
+    return [...paths].map(text => ({ kind: 'edit', text }));
+  }
+  if (!isJsonObject(args)) return [];
+  if (typeof args.command === 'string') return [{ kind: 'command', text: args.command }];
   const path = args.path ?? args.file_path ?? args.notebook_path;
-  return typeof path === 'string' && /edit|write|create|replace|patch/i.test(String(name)) ? { kind: 'edit', text: path } : null;
+  return typeof path === 'string' && /edit|write|create|replace|patch/i.test(String(name)) ? [{ kind: 'edit', text: path }] : [];
 }

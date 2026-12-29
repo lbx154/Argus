@@ -99,8 +99,11 @@ export const claude: StartBackend = (request, { confined, schema }) => {
             }
           }
           for (const part of content) {
-            onStep(part.type === 'text' && !event.parent_tool_use_id ? said(part.text) : part.type === 'tool_use' ? used(part.name, part.input)
-              : part.type === 'thinking' && !event.parent_tool_use_id ? thought([part.thinking]) : null);
+            if (part.type === 'tool_use') {
+              for (const step of used(part.name, part.input)) onStep(step);
+            } else if (!event.parent_tool_use_id) {
+              onStep(part.type === 'text' ? said(part.text) : part.type === 'thinking' ? thought([part.thinking]) : null);
+            }
           }
           if (event.type !== 'result') return false;
           finishSteers();
