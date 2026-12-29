@@ -221,8 +221,8 @@ read it, and the `learning` skill says what belongs in each. There is no recall,
 beyond what the roles do.
 
 The team also keeps tools, `tools/` beside them: executable files, each a command any role runs by
-name. Argus puts the folder first on every call's PATH and lists each tool in every role's standing
-instructions by the first comment after its shebang; a link or a file that cannot run is not listed.
+name. Argus adds the folder after host and pack commands on each call's PATH and lists each tool in
+every role's standing instructions by the first comment after its shebang; a link or a file that cannot run is not listed.
 The Engineer writes them, as it writes skills.
 
 The library is kept by those who use it: no step tidies it later, and no count or size decides

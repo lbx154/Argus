@@ -3,12 +3,13 @@
 // each version of the pack, as the operator who installed it, outside the sandbox. The script installs
 // into ARGUS_PACK_HOME, a folder of the pack's own, and writes there `env`: KEY=VALUE lines that every
 // role's commands then get, in which ${ARGUS_PACK_HOME}, ${WORKSPACE} (the project's workdir) and ${PATH}
-// stand for what they say. Each role's sandbox holds that folder at the same path, writable to a role
+// stand for what they say. The host PATH takes precedence over pack-local additions, and the env file
+// cannot set loader or shell startup variables. The sandbox holds the folder at the same path, writable to a role
 // that writes. Only packs the operator installed have their setup run; the team's own skills never do.
 
 import { spawn } from 'node:child_process';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packsHome, purpose, SKILL } from './prompts.js';
 
 /** A pack whose SKILL.md names a setup script, and how its setup stands. */
@@ -95,7 +96,10 @@ function install(pack: PackSetup & { script: string }): Promise<void> {
   });
 }
 
-/** The variables a ready pack's setup wrote, for a role working on `workspace`, over `base` (PATH from it). */
+// The pack home is writable by roles. Its env file must not change how a later process starts.
+const STARTUP_ENV = /^(?:(?:LD_|DYLD_|GIT_).*|GLIBC_TUNABLES|NODE_(?:OPTIONS|PATH)|PYTHON(?:HOME|PATH|STARTUP|USERBASE)|BASH_ENV|BASHOPTS|SHELLOPTS|ENV|ZDOTDIR|HOME|USERPROFILE|PATHEXT|COMSPEC|ARGUS_ALLOW_UNSANDBOXED)$/i;
+
+/** The variables a ready pack wrote for `workspace`. A pack can add its own directories to PATH. */
 export function packEnv(packs: PackSetup[], workspace: string, base: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const pack of packs.filter(pack => pack.state === 'ready')) {
@@ -103,10 +107,17 @@ export function packEnv(packs: PackSetup[], workspace: string, base: Record<stri
     try { text = readFileSync(join(pack.home, 'env'), 'utf8'); } catch { continue; }
     for (const line of text.split('\n')) {
       const [, key, value] = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line) ?? [];
-      if (!key) continue;
+      if (!key || STARTUP_ENV.test(key)) continue;
       const path = env.PATH ?? base.PATH ?? '';
-      env[key] = value!.replace(/^"(.*)"$/, '$1')
-        .replace(/\$\{ARGUS_PACK_HOME\}/g, pack.home).replace(/\$\{WORKSPACE\}/g, workspace).replace(/\$\{PATH\}/g, path);
+      const expanded = value!.replace(/^"(.*)"$/, '$1')
+        .replaceAll('${ARGUS_PACK_HOME}', () => pack.home).replaceAll('${WORKSPACE}', () => workspace).replaceAll('${PATH}', () => path);
+      if (key.toUpperCase() !== 'PATH') { env[key] = expanded; continue; }
+      const additions = expanded.split(delimiter).filter(dir => {
+        if (!isAbsolute(dir)) return false;
+        const rest = relative(pack.home, dir);
+        return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+      }).map(dir => resolve(dir));
+      if (additions.length) env.PATH = [...new Set([...path.split(delimiter).filter(Boolean), ...additions])].join(delimiter);
     }
   }
   return env;

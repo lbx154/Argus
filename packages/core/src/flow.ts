@@ -961,7 +961,7 @@ export class Flow {
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
         readDirs: [project.chief ? join(this.store.home, 'projects') : dir, SKILLS, packsHome(this.store.home), ...TURN[role].access === 'write' ? [] : ready], writeDirs: [skillsHome(this.store.home), wikiHome(this.store.home), toolsHome(this.store.home), ...own ? [project.workdir] : [], ...TURN[role].access === 'write' ? ready : []],
         ...protectDirs.length ? { protectDirs } : {},
-        env: { ...withTools(packEnv(packs, project.workdir, process.env), toolsHome(this.store.home)), ...author(role, task) }, ...(modelOf(project, role) ? { model: modelOf(project, role)! } : {}),
+        env: { ...withTools(packEnv(packs, project.workdir, { PATH: hostPath() }), toolsHome(this.store.home)), ...author(role, task) }, ...(modelOf(project, role) ? { model: modelOf(project, role)! } : {}),
         ...(effortOf(project, role) ? { effort: effortOf(project, role)! } : {}),
         ...(project.freshAt ? { freshAt: project.freshAt, ...role === 'engineer' ? { overflow: overflow(project.freshAt) } : {} } : {}), ...(resume ? { resume } : {}), ...(signal ? { signal } : {}), session: `${project.id}/${key}`,
         ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, `${project.id}/${key}`), onStep: step => { stepped = true; this.record(project, { type: 'step', role, ...where, ...step }); },
@@ -1257,8 +1257,10 @@ export function author(role: Role, task: Task | null): Record<string, string> {
   return { GIT_AUTHOR_NAME: `${NAMES[role]}${task ? ` ${task.id}` : ''}`, GIT_AUTHOR_EMAIL: `${role}${task ? `.${task.id}` : ''}@argus.local` };
 }
 
-/** A call's environment with the team's tools first on its PATH. */
+const hostPath = () => process.env.PATH ?? (process.platform === 'win32' ? '' : `/usr/bin${delimiter}/bin`);
+
+/** A call's environment with the team's tools after the other commands on PATH. */
 export function withTools(env: Record<string, string>, dir: string): Record<string, string> {
-  const path = env.PATH ?? process.env.PATH ?? '';
-  return { ...env, PATH: path ? `${dir}${delimiter}${path}` : dir };
+  const path = (env.PATH ?? hostPath()).split(delimiter).filter(part => part && part !== dir);
+  return { ...env, PATH: [...path, dir].join(delimiter) };
 }
