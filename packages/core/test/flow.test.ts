@@ -48,6 +48,8 @@ interface Step {
   says?: string;
   /** Commands the turn runs as it goes, as its steps. */
   commands?: string[];
+  /** Content written by a command, without a separate edit event. */
+  fileContent?: string;
 }
 
 function agent(steps: Step[], controller?: AbortController): { callAgent: CallAgent; requests: AgentRequest[] } {
@@ -61,6 +63,7 @@ function agent(steps: Step[], controller?: AbortController): { callAgent: CallAg
     if (step.later) await new Promise(resolve => setImmediate(resolve));
     if (step.says) request.onStep?.({ kind: 'message', text: step.says });
     for (const command of step.commands ?? []) request.onStep?.({ kind: 'command', text: command });
+    if (step.fileContent !== undefined) writeFileSync(join(request.cwd, 'candidate.txt'), step.fileContent);
     for (const { to, cc = [], text, refused } of step.posts ?? []) {
       const post = boxAt(new URL(request.letters!).pathname.split('/').pop()!)!;
       if (refused) await assert.rejects(post(to, cc, text), refused);
@@ -113,7 +116,7 @@ test('a repeating role pauses the project and Resume takes up the saved work', a
     toEngineer, repeat, repeat, repeat,
     { role: 'engineer', to: 'manager', letter: 'Verification is complete.' }, report, report,
   ]);
-  flow.edit(id, project => Object.assign(project, { noProgressLimit: 2 }));
+  flow.edit(id, project => { project.noProgressLimit = 2; project.noProgressMode = 'pause'; });
 
   const stopped = await say(flow, id, 'Check the results');
   assert.equal(stopped.status, 'stopped');
@@ -150,6 +153,52 @@ test('new commands keep a long read-only search going', async t => {
   assert.equal(done.status, 'idle');
   assert.equal(done.tasks[0]?.status, 'closed');
   assert.equal(requests.filter(request => request.role === 'engineer').length, attempts + 1);
+});
+
+test('a new review reason counts as progress before the next dispatch', async t => {
+  const repeat: Step = { role: 'engineer', to: 'engineer', letter: 'Continue the search.' };
+  let observed = 0;
+  const { home, flow, id, requests } = await setup(t, [
+    toEngineer, repeat, repeat, repeat,
+    { role: 'engineer', to: 'manager', letter: 'The result addresses the review.' }, report,
+  ], undefined, { onEvent: event => {
+    if (event.type !== 'handoff' || event.role !== 'engineer' || ++observed !== 3) return;
+    flow.edit(id, project => {
+      (project.tasks[0]!.unread ??= []).push({ from: 'reviewer', text: 'The last case needs a negative input.' });
+    });
+  } });
+  const workdir = join(home, 'workspace');
+  mkdirSync(workdir);
+  flow.edit(id, project => { Object.assign(project, { workdir, noProgressMode: 'pause', noProgressLimit: 2 }); });
+  const done = await say(flow, id, 'Finish the search');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.match(requests.filter(request => request.role === 'engineer').at(-1)?.prompt ?? '', /last case needs a negative input/);
+});
+
+for (const scenario of ['reasoning', 'file changes', 'off'] as const) test(`a 40-turn ${scenario} run only alerts for a quiet role in warn mode`, async t => {
+  const attempts = 40;
+  const warning = scenario === 'reasoning';
+  const { home, flow, id, requests, events } = await setup(t, [
+    toEngineer,
+    ...Array.from({ length: attempts }, (_, index): Step => ({
+      role: 'engineer', to: 'engineer', letter: 'Continue the search.',
+      ...scenario === 'file changes' ? { commands: ['lake build'], fileContent: `Candidate ${index + 10}` } : { says: `Examining case ${index}` },
+    })),
+    { role: 'engineer', to: 'manager', letter: 'Finished the search.' },
+    ...warning ? [noted] : [], report,
+  ]);
+  const workdir = join(home, 'workspace');
+  mkdirSync(workdir);
+  if (scenario === 'file changes') writeFileSync(join(workdir, 'candidate.txt'), 'Candidate 00');
+  flow.edit(id, project => Object.assign(project, { workdir, ...scenario === 'off' ? { noProgressMode: 'off' } : {} }));
+
+  const done = await say(flow, id, 'Finish the search');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, attempts + 1);
+  assert.equal(events().filter(event => event.type === 'progress.warning').length, Number(warning));
+  assert.equal(requests.filter(request => request.role === 'manager' && /made no new progress/.test(request.prompt)).length, Number(warning));
 });
 
 test('a project or task is named by the first sentence of its letter, not the paragraph it opens with', () => {

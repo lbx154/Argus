@@ -15,6 +15,8 @@ import type { Backend, Role, Step, Usage } from './types.js';
  * resume failed turns; `stopped`: work waits for the operator after a Stop or a pause for lack of progress. */
 export type Status = 'working' | 'asking' | 'stopped' | 'failed' | 'idle';
 export const DEFAULT_NO_PROGRESS_LIMIT = 32;
+export const NO_PROGRESS_MODES = ['off', 'warn', 'pause'] as const;
+export type NoProgressMode = typeof NO_PROGRESS_MODES[number];
 /** A task opens with a letter to the Engineer and closes with a letter from it, or from its
  * Reviewer, to anyone but the two of them. */
 export type TaskStatus = 'open' | 'closed' | 'unestablished';
@@ -95,6 +97,8 @@ export interface Project {
   freshAt?: number;
   /** Consecutive turns without new work allowed for a role on one task, or for the Manager or Planner. */
   noProgressLimit?: number;
+  /** What to do when a role reaches the limit: absent, warn once and keep going. */
+  noProgressMode?: NoProgressMode;
   /** Why the project stopped dispatching until the operator explicitly resumes it. */
   progressHold?: string;
   /** Each session's context at its last step, by the session's key, as its backend reported it. */
@@ -178,6 +182,7 @@ export type FlowEvent =
   /** The Manager's letter sent a failed turn on (its task's, or the Planner's), the `times`-th time for it. */
   | { type: 'sent.on'; by: 'manager'; task?: string; role?: Role; times: number }
   | { type: 'session.fresh'; role: Role; task?: string; context: number | 'moved'; calls: string[] }
+  | { type: 'progress.warning'; role: Role; task?: string; text: string }
   | ({ type: 'step'; role: Role; task?: string } & Step)
   | { type: 'status'; status: Status; error?: string };
 

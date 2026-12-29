@@ -214,6 +214,9 @@ export function webEvents(events: Recorded[], fold: Fold = newFold()): EventMsg[
       case 'status':
         if (event.status === 'failed' || event.status === 'stopped' && event.error) row('life.status', { operator_alert: true, text: event.error ?? 'The work stopped.' });
         break;
+      case 'progress.warning':
+        row('life.status', { operator_alert: true, text: event.text, ...where });
+        break;
     }
   }
   return rows;

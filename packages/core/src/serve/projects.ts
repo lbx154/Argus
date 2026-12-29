@@ -7,7 +7,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync,
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { modelPriceFor } from '@argus/runtime';
-import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, type Project, type Store } from '../store.js';
+import { DEFAULT_NO_PROGRESS_LIMIT, NO_PROGRESS_MODES, effortOf, modelOf, type NoProgressMode, type Project, type Store } from '../store.js';
 import { BACKENDS, ROLES, type Backend } from '../types.js';
 import { HttpError, type Handler } from './index.js';
 import type { Runs } from './runs.js';
@@ -43,6 +43,11 @@ const SETTINGS: Record<string, (work: Project, value: string) => void> = {
     const value = /^\d+$/.test(turns) ? Number(turns) : NaN;
     if (!Number.isSafeInteger(value) || value < 1) throw new HttpError(400, 'ARGUS_SKILL_NO_PROGRESS_TURNS must be a positive whole number', 'invalid_no_progress_turns');
     work.noProgressLimit = value;
+  },
+  ARGUS_SKILL_NO_PROGRESS_MODE: (work, mode) => {
+    if (!mode) { delete work.noProgressMode; return; }
+    if (!NO_PROGRESS_MODES.includes(mode as NoProgressMode)) throw new HttpError(400, 'ARGUS_SKILL_NO_PROGRESS_MODE must be off, warn or pause', 'invalid_no_progress_mode');
+    work.noProgressMode = mode as NoProgressMode;
   },
   // Where Argus pushes the workspace's branches and its page of the work: a GitHub owner/repo or a git URL; '' nowhere.
   ARGUS_PUBLISH_REMOTE: (work, remote) => {
@@ -138,7 +143,8 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
           reasoning_effort: effortOf(work, role) ?? null, reasoning_effort_source: source(effortOf(work, role)), description: '',
         })),
         operator_knobs: [knob('ARGUS_SKILL_RUNNER_BACKEND', backend), knob('ARGUS_SKILL_MODEL', model ?? ''), knob('ARGUS_SKILL_FRESH_SESSION_TOKENS', work.freshAt ? String(work.freshAt) : ''),
-          knob('ARGUS_SKILL_NO_PROGRESS_TURNS', work.noProgressLimit ? String(work.noProgressLimit) : '', String(DEFAULT_NO_PROGRESS_LIMIT)), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
+          knob('ARGUS_SKILL_NO_PROGRESS_TURNS', work.noProgressLimit ? String(work.noProgressLimit) : '', String(DEFAULT_NO_PROGRESS_LIMIT)),
+          knob('ARGUS_SKILL_NO_PROGRESS_MODE', work.noProgressMode ?? '', 'warn'), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
         how_to_change: [], backends: BACKEND_LABELS,
       };
     }],
@@ -157,7 +163,7 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
     ['POST', /^\/api\/projects\/([^/]+)\/config\/set$/, async ({ params: [id], body }) => {
       const { name, value } = await body();
       const set = SETTINGS[String(name ?? '').trim().toUpperCase()];
-      if (!set) throw new HttpError(400, `${String(name)} is not a setting of this project: it has one backend for every role, a model and an effort (ARGUS_SKILL_MODEL, ARGUS_SKILL_REASONING_EFFORT), a role's own (ARGUS_SKILL_<ROLE>_MODEL, ARGUS_SKILL_<ROLE>_REASONING_EFFORT), the context past which a session is replaced by a fresh one (ARGUS_SKILL_FRESH_SESSION_TOKENS), the turns without new progress before a pause (ARGUS_SKILL_NO_PROGRESS_TURNS), and where the project is published (ARGUS_PUBLISH_REMOTE)`, 'invalid_setting');
+      if (!set) throw new HttpError(400, `${String(name)} is not a setting of this project: it has one backend for every role, a model and an effort (ARGUS_SKILL_MODEL, ARGUS_SKILL_REASONING_EFFORT), a role's own (ARGUS_SKILL_<ROLE>_MODEL, ARGUS_SKILL_<ROLE>_REASONING_EFFORT), the context past which a session is replaced by a fresh one (ARGUS_SKILL_FRESH_SESSION_TOKENS), the threshold and action for turns without new progress (ARGUS_SKILL_NO_PROGRESS_TURNS, ARGUS_SKILL_NO_PROGRESS_MODE), and where the project is published (ARGUS_PUBLISH_REMOTE)`, 'invalid_setting');
       const given = String(value ?? '').trim();
       const word = /^(auto|default)?$/i.test(given) ? '' : given;
       // Given to the backend's command line as one argument: never an option of its own.

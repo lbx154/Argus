@@ -272,11 +272,14 @@ fresh session. When `argus` starts, the projects a shutdown cut off, still `work
 live event stream is server-sent events, in both runtimes.
 
 After 32 consecutive turns without new progress by one role on its task (or by the Manager or
-Planner), Argus pauses dispatch before that role's next turn. Reported file edits, new command
-activity, new hand-off conclusions, and changes to the task plan count as progress. The reason is
-recorded in the cockpit, turns already under way can finish, and Resume starts a new count. Set
-`ARGUS_SKILL_NO_PROGRESS_TURNS` in the project configuration API to change the limit. Set it to
-`default` to restore 32.
+Planner), Argus records a warning in the cockpit and tells the Manager once while the work continues.
+Reported edits, changes in the recent workspace files, new command activity, new hand-off conclusions,
+new instructions or verification results, and changes to the task plan count as progress. Argus samples
+metadata for recent visible workspace files at the start and at the threshold. In the project configuration
+API, `ARGUS_SKILL_NO_PROGRESS_TURNS` sets the limit and `ARGUS_SKILL_NO_PROGRESS_MODE` selects `off`, `warn`,
+or `pause`. In `pause` mode Argus stops dispatch, lets turns already under way finish, and starts a new count
+on Resume. The operator can still explicitly run a model probe or a rewrite during the pause. Setting either
+knob to `default` restores its default.
 
 Files attached to a message are uploaded as they are picked, small ones at once and a large one
 in parts, into the

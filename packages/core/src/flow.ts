@@ -10,7 +10,7 @@
 // hand-off Argus refuses goes back to its writer once.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { join, delimiter } from 'node:path';
+import { join, delimiter, sep } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { UploadedAttachment } from '@argus/contracts';
 import { allowance, projectSpending } from './allowance.js';
@@ -18,7 +18,7 @@ import { assess, captureInput, checks, claimPrompt, reminders, verdict } from '.
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
 import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
-import { keep, titleOf, under } from './serve/files.js';
+import { changed, keep, titleOf, under } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
 import { Progress } from './progress.js';
@@ -79,19 +79,42 @@ interface Watch {
 interface TurnProgress {
   quiet: number;
   seen: Set<string>;
+  warned: boolean;
+  cwd: string;
+  files: string | undefined;
 }
 
-/** A role can edit the same file again. Remember recent commands and conclusions to catch repeated turns. */
-function noteProgress(progress: TurnProgress, commands: Set<string>, conclusions: string[], edited: boolean): void {
-  const observations = conclusions.map(text => text.trim()).filter(Boolean);
-  if (commands.size) observations.push(`Commands: ${JSON.stringify([...commands].sort())}`);
-  let novel = edited;
+/** Use the existing list of recent workspace files. Sample metadata at the start and at the threshold. */
+function fileActivity(cwd: string, records: string): string | undefined {
+  try {
+    const files = changed(cwd).filter(({ file }) => !file.startsWith(records + sep));
+    return JSON.stringify(files.map(({ path, stat }) => [path, stat.size, stat.mtimeMs, stat.ctimeMs]));
+  }
+  catch { return undefined; }
+}
+
+function observe(progress: TurnProgress, observations: string[]): boolean {
+  let novel = false;
   for (const observation of observations) {
     if (!progress.seen.delete(observation)) novel = true;
     progress.seen.add(observation);
   }
   while (progress.seen.size > 256) progress.seen.delete(progress.seen.values().next().value!);
-  progress.quiet = novel ? 0 : progress.quiet + 1;
+  return novel;
+}
+
+function resumeProgress(progress: TurnProgress): void {
+  progress.quiet = 0;
+  progress.warned = false;
+}
+
+/** A role can edit the same file again. Remember recent commands and conclusions to catch repeated turns. */
+function noteProgress(progress: TurnProgress | undefined, commands: Set<string>, conclusions: string[], edited: boolean): void {
+  if (!progress) return;
+  const observations = conclusions.map(text => text.trim()).filter(Boolean);
+  if (commands.size) observations.push(`Commands: ${JSON.stringify([...commands].sort())}`);
+  if (observe(progress, observations) || edited) resumeProgress(progress);
+  else progress.quiet++;
 }
 
 /** Waits, or stops waiting when the work is interrupted. */
@@ -939,21 +962,46 @@ export class Flow {
     if (cancelled()) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
-    const byRole = this.turnProgress.get(project) ?? new Map<string, TurnProgress>();
-    this.turnProgress.set(project, byRole);
-    const progress = byRole.get(key) ?? { quiet: 0, seen: new Set<string>() };
-    byRole.set(key, progress);
-    const limit = project.noProgressLimit ?? DEFAULT_NO_PROGRESS_LIMIT;
-    if (!answers && progress.quiet >= limit) {
-      const location = task ? ` on ${task.id}` : '';
-      const reason = `The ${NAMES[role]}${location} made no new progress for ${progress.quiet} consecutive turns. Resume to continue.`;
-      project.progressHold = reason;
-      this.status(project, 'stopped', reason);
-      return null;
+    if (task) this.inWorkspaceOnceDeleted(project, task);
+    const own = task && typeof task.place === 'object' ? task.place : null;
+    const cwd = own?.dir ?? project.workdir;
+    const mode = project.noProgressMode ?? 'warn';
+    let progress: TurnProgress | undefined;
+    if (mode === 'off') this.turnProgress.delete(project);
+    else {
+      const records = join(this.store.home, 'projects');
+      const byRole = this.turnProgress.get(project) ?? new Map<string, TurnProgress>();
+      this.turnProgress.set(project, byRole);
+      const previous = byRole.get(key);
+      progress = previous?.cwd === cwd ? previous : { quiet: 0, warned: false, seen: new Set(), cwd, files: task ? fileActivity(cwd, records) : undefined };
+      byRole.set(key, progress);
+      const input = task ? [task.note, ...task.unread ?? []].flatMap(note => note && note.from !== role ? [`Input from ${note.from}: ${note.text}`] : [])
+        : role === 'planner' ? project.inbox.map(text => `Input: ${text}`) : [];
+      const receipt = task?.claim?.receipt;
+      if (receipt) input.push(`Receipt: ${JSON.stringify([receipt.contentHash, receipt.outcome, receipt.detail])}`);
+      if (observe(progress, input)) resumeProgress(progress);
+      const limit = project.noProgressLimit ?? DEFAULT_NO_PROGRESS_LIMIT;
+      if (!answers && progress.quiet >= limit && (mode === 'pause' || !progress.warned)) {
+        const files = task ? fileActivity(cwd, records) : undefined;
+        if (files !== undefined && progress.files !== undefined && files !== progress.files) resumeProgress(progress);
+        progress.files = files;
+        if (progress.quiet >= limit) {
+          const reason = `The ${NAMES[role]}${task ? ` on ${task.id}` : ''} made no new progress for ${progress.quiet} consecutive turns.`;
+          if (mode === 'pause') {
+            project.progressHold = `${reason} Resume to continue.`;
+            this.status(project, 'stopped', project.progressHold);
+            return null;
+          }
+          progress.warned = true;
+          const text = `${reason} Work is continuing.`;
+          const letter = this.queueManager(project, text);
+          this.record(project, { type: 'progress.warning', role, ...task ? { task: task.id } : {}, text });
+          this.notifyManager(project, letter);
+        }
+      }
     }
     // A session past the project's limit of context goes on in a fresh one, which searches the old one's record.
     const ran = project.contexts?.[key];
-    if (task) this.inWorkspaceOnceDeleted(project, task);
     // A session lives in its folder: once the task's worktree is gone, it cannot be resumed in the workspace.
     const moved = project.moved?.includes(key) ?? false;
     if (moved) project.moved = project.moved!.filter(other => other !== key);
@@ -982,7 +1030,6 @@ export class Flow {
       }
       return spending;
     };
-    const own = task && typeof task.place === 'object' ? task.place : null;
     this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
     const packs = await prepare(this.store.home);
@@ -1016,7 +1063,7 @@ export class Flow {
       const message = turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false))
         : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : prompt(resume !== undefined);
       result = await this.callAgent({
-        backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
+        backend: project.backend, role, ...TURN[role], cwd, instructions: standing,
         canRetry: () => !cancelled() && (stoppedQuestion || project.status !== 'stopped') && !('error' in checkSpending()),
         ...budget ? { onUsage: budget.update } : {},
         prompt: (budget ? budget.initial + '\n\n' : '') + (told ? reinstructed(standing, message) : message),
@@ -1029,8 +1076,8 @@ export class Flow {
         ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, session),
         onStep: step => {
           stepped = true;
-          if (step.kind === 'edit') edited = true;
-          if (step.kind === 'command' && step.text.trim()) commands.add(step.text.trim());
+          if (progress && step.kind === 'edit') edited = true;
+          if (progress && step.kind === 'command' && step.text.trim()) commands.add(step.text.trim());
           this.record(project, { type: 'step', role, ...where, ...step });
         },
         onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile,
@@ -1299,7 +1346,7 @@ export class Flow {
     if (event.type === 'task.added') {
       this.opened.set(`${project.id}/${event.task.id}`, Date.now());
       const progress = this.turnProgress.get(project)?.get(event.task.from);
-      if (progress) progress.quiet = 0;
+      if (progress) resumeProgress(progress);
     }
     else if ('task' in event && typeof event.task === 'string') this.active.set(`${project.id}/${event.task}`, Date.now());
     if (event.type === 'task.closed') {
@@ -1308,7 +1355,7 @@ export class Flow {
       byRole?.delete(`${event.task}.reviewer`);
       for (const role of ['manager', 'planner']) {
         const progress = byRole?.get(role);
-        if (progress) progress.quiet = 0;
+        if (progress) resumeProgress(progress);
       }
     }
     this.watch(project, event);
