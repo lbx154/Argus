@@ -111,7 +111,7 @@ export interface Project {
   /** A role's own model, one of the project's backend, where the operator set one: its calls use it in place of `model`. */
   models?: Partial<Record<Role, string>>;
   /** Highest receipt count and known spend observed in a capped project's usage ledger. */
-  usageHighWater?: { receipts: number; spent: number };
+  usageHighWater?: { receipts: number; spentNanoUsd: number } | { receipts: number; spent: number };
   /** The project's name: the operator's, or fixed by the first request's Manager turn;
    * absent, the page names it by its request. */
   name?: string;

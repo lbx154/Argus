@@ -21,6 +21,18 @@ export function estimate(model: string, counts: Counts): number | null {
 export function projectSpending(project: Project, usageFile: string): { spent: number | null; highWater?: NonNullable<Project['usageHighWater']> } | { error: string } {
   if (!project.tasks.some(task => (task.claim?.limits?.usd ?? 0) > 0)) return { spent: 0 };
   const reason = (detail: string) => ({ error: `This project has a spending limit, but Argus ${detail}. Check or repair usage.jsonl, then click Resume.` });
+  const saved: unknown = project.usageHighWater;
+  let minimumReceipts = 0, minimumSpend = 0, legacy = false;
+  if (saved !== undefined) {
+    const invalid = { error: 'Argus found an invalid saved usage high-water record. Reconcile usage.jsonl and restore the last verified usageHighWater in project.json before clicking Resume.' };
+    if (!isJsonObject(saved) || !validCount(saved.receipts)) return invalid;
+    legacy = Object.hasOwn(saved, 'spent');
+    if (legacy && Object.hasOwn(saved, 'spentNanoUsd')) return invalid;
+    const units = legacy && validCost(saved.spent) ? nanoUsd(saved.spent) : saved.spentNanoUsd;
+    if (!validCount(units)) return invalid;
+    minimumReceipts = saved.receipts;
+    minimumSpend = units;
+  }
   let contents = '';
   try { contents = readFileSync(usageFile, 'utf8'); }
   catch (cause) {
@@ -36,22 +48,23 @@ export function projectSpending(project: Project, usageFile: string): { spent: n
     try {
       const { cost, charged } = receiptCost(JSON.parse(line));
       receipts++;
-      recorded += charged;
+      recorded += nanoUsd(charged);
       if (cost === null) unpriced = true;
       else spent += cost;
-      if (!Number.isFinite(spent)) return reason(`found invalid usage costs at line ${lineNumber} of the usage ledger`);
+      if (!validCount(recorded) || !Number.isFinite(spent)) return reason(`found invalid usage costs at line ${lineNumber} of the usage ledger`);
     } catch { return reason(`found an invalid usage ledger entry at line ${lineNumber}`); }
   }
-  const previous = project.usageHighWater ?? { receipts: 0, spent: 0 };
-  if (receipts < previous.receipts || recorded < previous.spent) {
+  if (receipts < minimumReceipts || recorded < minimumSpend) {
     return reason('found that the usage ledger has less recorded spend or fewer receipts than previously recorded');
   }
-  const highWater = receipts > previous.receipts || recorded > previous.spent ? { receipts, spent: recorded } : undefined;
+  const highWater = legacy || receipts > minimumReceipts || recorded > minimumSpend ? { receipts, spentNanoUsd: recorded } : undefined;
   return { spent: unpriced ? null : spent, ...highWater ? { highWater } : {} };
 }
 
 const validCost = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const validCount = (value: unknown): value is number => validCost(value) && Number.isSafeInteger(value);
+// Round each recorded charge to a billionth of a dollar before summing exact integer units.
+const nanoUsd = (usd: number): number => Math.round(usd * 1_000_000_000);
 
 function receiptCost(row: unknown): { cost: number | null; charged: number } {
   if (!isJsonObject(row)) throw new Error('Invalid receipt');
