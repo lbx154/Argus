@@ -8,7 +8,7 @@
 // that writes. Only packs the operator installed have their setup run; the team's own skills never do.
 
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packsHome, purpose, SKILL } from './prompts.js';
 
@@ -103,8 +103,11 @@ const STARTUP_ENV = /^(?:(?:LD_|DYLD_|GIT_).*|GLIBC_TUNABLES|NODE_(?:OPTIONS|PAT
 export function packEnv(packs: PackSetup[], workspace: string, base: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const pack of packs.filter(pack => pack.state === 'ready')) {
-    let text = '';
-    try { text = readFileSync(join(pack.home, 'env'), 'utf8'); } catch { continue; }
+    let text: string, root: string;
+    try {
+      root = realpathSync.native(pack.home);
+      text = readFileSync(join(root, 'env'), 'utf8');
+    } catch { continue; }
     for (const line of text.split('\n')) {
       const [, key, value] = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line) ?? [];
       if (!key || STARTUP_ENV.test(key)) continue;
@@ -112,11 +115,15 @@ export function packEnv(packs: PackSetup[], workspace: string, base: Record<stri
       const expanded = value!.replace(/^"(.*)"$/, '$1')
         .replaceAll('${ARGUS_PACK_HOME}', () => pack.home).replaceAll('${WORKSPACE}', () => workspace).replaceAll('${PATH}', () => path);
       if (key.toUpperCase() !== 'PATH') { env[key] = expanded; continue; }
-      const additions = expanded.split(delimiter).filter(dir => {
-        if (!isAbsolute(dir)) return false;
-        const rest = relative(pack.home, dir);
-        return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
-      }).map(dir => resolve(dir));
+      const additions = expanded.split(delimiter).flatMap(dir => {
+        if (!isAbsolute(dir)) return [];
+        try {
+          const real = realpathSync.native(dir);
+          const rest = relative(root, real);
+          if (rest === '..' || rest.startsWith(`..${sep}`) || isAbsolute(rest) || !statSync(real).isDirectory()) return [];
+          return [real];
+        } catch { return []; }
+      });
       if (additions.length) env.PATH = [...new Set([...path.split(delimiter).filter(Boolean), ...additions])].join(delimiter);
     }
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,7 @@ test('an installed pack is set up once for its version, and its env reaches the 
   assert.equal(ready!.state, 'ready');
   assert.equal(readFileSync(join(ready!.home, 'runs'), 'utf8'), 'run\n');
   assert.match(ready!.home, /pack-homes[\\/]prover[\\/]1\.2$/);
-  assert.deepEqual(packEnv([ready!], '/work/repo', { PATH: '/usr/bin' }), { PATH: `/usr/bin${delimiter}${join(ready!.home, 'bin')}`, PROVER_ROOT: '/work/repo/.prover' });
+  assert.deepEqual(packEnv([ready!], '/work/repo', { PATH: '/usr/bin' }), { PATH: `/usr/bin${delimiter}${realpathSync.native(join(ready!.home, 'bin'))}`, PROVER_ROOT: '/work/repo/.prover' });
 });
 
 test('pack environment keeps data variables and excludes loader settings and paths outside the pack', async t => {
@@ -42,6 +42,23 @@ test('pack environment keeps data variables and excludes loader settings and pat
     'LEAN_PATH=${ARGUS_PACK_HOME}/lib',
   ].join('\n'));
   assert.deepEqual(packEnv([ready!], '/work', { PATH: '/usr/bin' }), { LEAN_PATH: `${ready!.home}/lib` });
+});
+
+test('pack PATH uses internal directory link targets and excludes external ones', t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-pack-links-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'pack');
+  const internal = join(root, 'bin');
+  const external = join(home, 'outside');
+  mkdirSync(internal, { recursive: true });
+  mkdirSync(external);
+  symlinkSync(internal, join(root, 'bin-link'), 'junction');
+  symlinkSync(external, join(root, 'outside-link'), 'junction');
+  writeFileSync(join(root, 'env'), `PATH=\${ARGUS_PACK_HOME}/bin-link${delimiter}\${ARGUS_PACK_HOME}/outside-link\nDATA=keep\n`);
+  const ready = { name: 'fixture', version: '1', state: 'ready' as const, home: root, script: 'unused', log: 'unused' };
+  assert.deepEqual(packEnv([ready], '/work', { PATH: '/host/bin' }), {
+    PATH: `/host/bin${delimiter}${realpathSync.native(internal)}`, DATA: 'keep',
+  });
 });
 
 test('a failed setup is not run again by the same process, and is tried again by the next', async t => {
