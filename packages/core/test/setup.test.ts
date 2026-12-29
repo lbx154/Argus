@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,10 +59,18 @@ test('phone addresses follow the listen address and never offer wildcard or loop
   assert.ok(mobileOrigins('0.0.0.0', 123).every(origin => !origin.includes('0.0.0.0') && !origin.includes('127.0.0.1')));
 });
 
-test('a slow CLI version probe times out while the other versions are returned', { skip: process.platform === 'win32' }, async t => {
+test('a slow CLI version probe stops its descendants while the other versions are returned', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-setup-timeout-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  await writeFile(join(home, 'codex'), `#!${process.execPath}\nsetTimeout(() => console.log('late'), 6000);\n`, { mode: 0o755 });
+  const started = join(home, 'child-started');
+  const late = join(home, 'child-finished');
+  const descendant = `const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(started)}, 'started');
+    setTimeout(() => fs.writeFileSync(${JSON.stringify(late)}, 'finished'), 5700);`;
+  await writeFile(join(home, 'codex'), `#!${process.execPath}
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+    setTimeout(() => console.log('late'), 8000);
+  `, { mode: 0o755 });
   await writeFile(join(home, 'claude'), '#!/bin/sh\necho 1.2.3\n', { mode: 0o755 });
   cliEnvironment(home, home);
   const { backends: [codex, claude] } = await setupStatus();
@@ -69,6 +78,9 @@ test('a slow CLI version probe times out while the other versions are returned',
   assert.equal(codex!.version, null);
   assert.match(codex!.detail, /timed out/i);
   assert.equal(claude!.version, '1.2.3');
+  assert.equal(await readFile(started, 'utf8'), 'started');
+  await delay(1800);
+  await assert.rejects(readFile(late), { code: 'ENOENT' });
 });
 
 test('a timed-out Copilot model probe is shared while running and can be retried', { skip: process.platform === 'win32' }, async t => {
