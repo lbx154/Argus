@@ -15,7 +15,7 @@ import { copilot } from '../src/agent/copilot.js';
 import { pi } from '../src/agent/pi.js';
 import { agentEnv, checkSandbox, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
 import { cliEnvironment } from './helpers/cliEnvironment.js';
-import { writing } from '../src/agent/steps.js';
+import { used, writing } from '../src/agent/steps.js';
 import { BACKENDS, callAgent, Flow, Store, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
 import { readEvents, snapshot } from '../src/serve/views.js';
 
@@ -440,6 +440,17 @@ test('copilot: a raw apply_patch request reports each file touched by the patch'
   } });
   assert.equal(result.completed, true);
   assert.deepEqual(edits, ['parser.js', 'src/parser.js', 'src/parse.js', 'notes and examples.md', 'old.js']);
+});
+
+test('raw apply_patch telemetry requires a complete frame and a move immediately after its update', () => {
+  assert.deepEqual(used('apply_patch', '*** Delete File: unframed.txt'), []);
+  assert.deepEqual(used('apply_patch', '*** Begin Patch\n*** Delete File: unfinished.txt'), []);
+  const patch = [
+    '*** Delete File: before.txt', '*** Begin Patch', '*** Add File: new.txt', '*** Move to: orphan.txt', '+new',
+    '*** Update File: a.txt', '*** Move to: b.txt', '@@', '+*** Delete File: body.txt', '*** Move to: late.txt',
+    '*** Delete File: old.txt', '*** End Patch', '*** Delete File: after.txt',
+  ].join('\r\n');
+  assert.deepEqual(used('apply_patch', patch), ['new.txt', 'a.txt', 'b.txt', 'old.txt'].map(text => ({ kind: 'edit', text })));
 });
 
 test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {

@@ -28,8 +28,19 @@ export function writing(text: string): string {
 /** A tool call: the command it runs, or the files it changes. */
 export function used(name: unknown, args: unknown): Step[] {
   if (name === 'apply_patch' && typeof args === 'string') {
-    const paths = new Set([...args.matchAll(/^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+)$/gm)]
-      .map(match => match[1]!.trim()).filter(Boolean));
+    const lines = args.trim().split(/\r?\n/);
+    const begin = lines.indexOf('*** Begin Patch');
+    const end = lines.indexOf('*** End Patch', begin + 1);
+    if (begin < 0 || end < 0) return [];
+    const paths = new Set<string>();
+    let canMove = false;
+    for (const line of lines.slice(begin + 1, end)) {
+      const file = /^\*\*\* (Update|Add|Delete) File: (.+)$/.exec(line);
+      const move = canMove ? /^\*\*\* Move to: (.+)$/.exec(line) : null;
+      const path = (file?.[2] ?? move?.[1])?.trim();
+      if (path) paths.add(path);
+      canMove = file?.[1] === 'Update' && !!file[2]?.trim();
+    }
     return [...paths].map(text => ({ kind: 'edit', text }));
   }
   if (!isJsonObject(args)) return [];
