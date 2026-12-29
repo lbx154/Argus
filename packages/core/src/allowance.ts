@@ -1,7 +1,9 @@
 // Inform the solver while a long turn is running. These are planning estimates only.
 // The provider's admission control and Argus's usage receipts remain authoritative.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { isJsonObject } from '@argus/contracts';
 import { quoteTokenUsage } from '@argus/runtime';
+import type { Project } from './store.js';
 import type { Claim, Usage } from './types.js';
 
 type Counts = Pick<Usage, 'input_tokens' | 'cached_input_tokens' | 'output_tokens'>;
@@ -15,21 +17,47 @@ export function estimate(model: string, counts: Counts): number | null {
   return quoteTokenUsage(model, counts).cost_usd;
 }
 
-export function allowance(limits: Claim['limits'], created: string, usageFile: string, reminders?: { checkpoint: string; finish: string }) {
+/** A missing ledger is normal before the first receipt. A well-formed unpriced receipt is distinct from damage. */
+export function projectSpending(project: Project, usageFile: string): { spent: number | null } | { error: string } {
+  if (!project.tasks.some(task => (task.claim?.limits?.usd ?? 0) > 0)) return { spent: 0 };
+  const reason = (detail: string) => ({ error: `This project has a spending limit, but Argus ${detail}. Check or repair usage.jsonl, then click Resume.` });
+  let contents: string;
+  try { contents = readFileSync(usageFile, 'utf8'); }
+  catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { spent: 0 };
+    return reason(`could not read the usage ledger${code ? ` (${code})` : ''}`);
+  }
+  let spent: number | null = 0;
+  let lineNumber = 0;
+  for (const line of contents.split('\n')) {
+    lineNumber++;
+    if (!line.trim()) continue;
+    try {
+      const cost = receiptCost(JSON.parse(line));
+      spent = spent === null || cost === null ? null : spent + cost;
+      if (spent !== null && !Number.isFinite(spent)) return reason(`found invalid usage costs at line ${lineNumber} of the usage ledger`);
+    } catch { return reason(`found an invalid usage ledger entry at line ${lineNumber}`); }
+  }
+  return { spent };
+}
+
+const validCost = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const validCount = (value: unknown): value is number => validCost(value) && Number.isSafeInteger(value);
+
+function receiptCost(row: unknown): number | null {
+  if (!isJsonObject(row)) throw new Error('Invalid receipt');
+  if (validCost(row.cost_usd)) return row.cost_usd;
+  const { model, tokens, cost_usd } = row;
+  if (cost_usd != null || !isJsonObject(tokens) || model != null && typeof model !== 'string') throw new Error('Invalid usage');
+  const { input_tokens, output_tokens, cached_input_tokens = 0 } = tokens;
+  if (!validCount(input_tokens) || !validCount(output_tokens) || !validCount(cached_input_tokens)) throw new Error('Invalid token counts');
+  return estimate(model ?? '', { input_tokens, output_tokens, cached_input_tokens });
+}
+
+export function allowance(limits: Claim['limits'], created: string, spent: number | null, reminders?: { checkpoint: string; finish: string }) {
   if (!limits || !(limits.usd || limits.seconds)) return;
   const start = Date.parse(created);
-  let spent: number | null = 0;
-  if (limits.usd && existsSync(usageFile)) {
-    for (const line of readFileSync(usageFile, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line);
-        const cost = row.cost_usd ?? estimate(row.model ?? '', row.tokens);
-        if (!Number.isFinite(cost)) { spent = null; break; }
-        spent += cost;
-      } catch { spent = null; break; }
-    }
-  }
   const balance = () => {
     const seconds = limits.seconds - (Date.now() - start) / 1000;
     const usd = spent !== null ? limits.usd - spent : null;

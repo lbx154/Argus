@@ -63,6 +63,8 @@ export interface Failure {
   unpaid?: true;
   /** Only the operator can resume after a failed accounting write. */
   usageWriteFailed?: true;
+  /** A project spending limit cannot be checked against a damaged ledger. */
+  usageReadFailed?: true;
 }
 
 export interface OperatorMessage { text: string; request_id?: string; attachments?: UploadedAttachment[] }
@@ -136,7 +138,7 @@ export interface Project {
 }
 
 /** An accounting failure needs the operator's attention before any automatic wake or retry. */
-export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed);
+export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed || failure.usageReadFailed);
 
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }

@@ -157,18 +157,66 @@ test('a bounded self-handoff changes sessions and carries the route, files and e
   assert.equal((await run()).receipt?.outcome, 'accepted');
 });
 
+function damagedLedger(t: TestContext, usd: number) {
+  const home = mkdtempSync(join(tmpdir(), 'allowance-'));
+  t.after(() => rmSync(home, { force: true, recursive: true }));
+  const store = new Store(home);
+  const { id } = store.create({ workdir: home, request: '', backend: 'codex', model: null });
+  const project = store.load(id);
+  project.tasks.push({ id: 't1', title: 'Claim', objective: 'Check the claim', from: 'manager', status: 'closed', holder: 'engineer', note: null,
+    claim: { method: 'review', statement: 'x', source: '', artifact: '', request: 'Check the claim', limits: { seconds: 300, usd }, rejected: [] } });
+  store.save(project);
+  const usageFile = join(store.dir(id), 'usage.jsonl');
+  writeFileSync(usageFile, '{"model":"unknown","tokens":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1},"cost_usd":null}\n{\n');
+  const requests: AgentRequest[] = [];
+  const flow = new Flow(store, async r => {
+    requests.push(r);
+    return { callId: 'test', threadId: 'manager', completed: true, error: null,
+      handoff: { form: r.form, to: 'operator', letters: ['Done.'] }, model: 'test', usage: null, ms: 1 };
+  });
+  return { flow, id, requests, store, usageFile };
+}
+
+test('a project with a spending limit holds dispatch until its usage ledger is repaired', async t => {
+  const { flow, id, requests, store, usageFile } = damagedLedger(t, 1);
+  await flow.say(id, 'Check the project');
+  await flow.settled(id);
+  assert.equal(requests.length, 0);
+  assert.equal(store.load(id).status, 'failed');
+  assert.match(store.load(id).error ?? '', /spending limit.*usage ledger.*line 2.*Resume/);
+  rmSync(usageFile);
+  mkdirSync(usageFile);
+  flow.resume(id);
+  await flow.settled(id);
+  assert.equal(requests.length, 0);
+  assert.match(store.load(id).error ?? '', /spending limit.*read the usage ledger.*Resume/);
+  rmSync(usageFile, { recursive: true });
+  writeFileSync(usageFile, '{"cost_usd":0.01}\n');
+  flow.resume(id);
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.deepEqual(requests.map(r => r.role), ['manager']);
+});
+
+test('a time-only project still dispatches with a damaged usage ledger', async t => {
+  const { flow, id, requests } = damagedLedger(t, 0);
+  await flow.say(id, 'Check the project');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.deepEqual(requests.map(r => r.role), ['manager']);
+});
+
 test('planning estimates use cached input once, include earlier calls and keep unknown prices unknown', () => {
   const counts = { input_tokens: 100000, cached_input_tokens: 90000, output_tokens: 1000 };
   assert.equal(estimate('gpt-6.2-sol', counts), .043);
   assert.equal(estimate('no-known-price', counts), null);
-  const a = allowance({ seconds: 0, usd: .1 }, new Date().toISOString(), '')!;
-  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.06/);
-  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.01/);
+  const a = allowance({ seconds: 0, usd: .1 }, new Date().toISOString(), .01)!;
+  assert.match(a.initial, /USD 0.09/);
+  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.05/);
+  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.00/);
   assert.equal(a.update('unknown', counts), undefined);
 });
 
 test('the pack can distinguish a strategy checkpoint from the last chance to deliver', () => {
-  const a = allowance({ seconds: 0, usd: 1 }, new Date().toISOString(), '', { checkpoint: 'Change routes.', finish: 'Save now.' })!;
+  const a = allowance({ seconds: 0, usd: 1 }, new Date().toISOString(), 0, { checkpoint: 'Change routes.', finish: 'Save now.' })!;
   const counts = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 40000 };
   assert.match(a.update('gpt-6.2-sol', counts)!, /Change routes/);
   assert.equal(a.update('gpt-6.2-sol', { ...counts, output_tokens: 1 }), undefined);

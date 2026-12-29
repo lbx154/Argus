@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join, delimiter } from 'node:path';
 import { readFileSync } from 'node:fs';
 import type { UploadedAttachment } from '@argus/contracts';
-import { allowance } from './allowance.js';
+import { allowance, projectSpending } from './allowance.js';
 import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
 import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
@@ -925,6 +925,15 @@ export class Flow {
     let stepped = false;
     const where = task ? { task: task.id } : {};
     const dir = this.store.dir(project.id);
+    const usageFile = join(dir, 'usage.jsonl');
+    const checkSpending = () => {
+      const spending = projectSpending(project, usageFile);
+      if ('error' in spending) {
+        (project.failures ??= []).push({ role, task: task?.id ?? null, error: spending.error, usageReadFailed: true });
+        this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', spending.error);
+      }
+      return spending;
+    };
     const own = task && typeof task.place === 'object' ? task.place : null;
     this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
@@ -934,9 +943,15 @@ export class Flow {
         error: project.error ?? 'Stopped during setup.', model: null, usage: null, ms: 0 });
       return null;
     }
+    const spending = checkSpending();
+    if ('error' in spending) {
+      this.record(project, { type: 'call.end', role, ...where, callId: '', threadId: null, completed: false,
+        error: spending.error, model: null, usage: null, ms: 0 });
+      return null;
+    }
     const ready = packs.filter(pack => pack.state === 'ready').map(pack => pack.home);
     const prompts = role === 'engineer' && task?.claim?.limits ? reminders(this.store.home, task.claim.method) : undefined;
-    const budget = allowance(task?.claim?.limits, project.created, join(dir, 'usage.jsonl'), prompts);
+    const budget = allowance(task?.claim?.limits, project.created, spending.spent, prompts);
     const standing = instructions(role, project, this.store);
     // Only what the session has not been told: a resumed one learns of changed instructions in its prompt.
     // The digest leaves out the date and the machine's load, which change by themselves, and the
@@ -955,7 +970,7 @@ export class Flow {
         : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : prompt(resume !== undefined);
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd: own ? own.dir : project.workdir, instructions: standing,
-        canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open'),
+        canRetry: () => !usageHeld(project) && (stoppedQuestion || project.status !== 'stopped') && (!task || task.status === 'open') && !('error' in checkSpending()),
         ...budget ? { onUsage: budget.update } : {},
         prompt: (budget ? budget.initial + '\n\n' : '') + (told ? reinstructed(standing, message) : message),
         // Every role reads Argus's record of the project (the chief's, of every project) and the skills, and adds to the team's skills, wiki and tools.
@@ -965,7 +980,7 @@ export class Flow {
         ...(effortOf(project, role) ? { effort: effortOf(project, role)! } : {}),
         ...(project.freshAt ? { freshAt: project.freshAt, ...role === 'engineer' ? { overflow: overflow(project.freshAt) } : {} } : {}), ...(resume ? { resume } : {}), ...(signal ? { signal } : {}), session: `${project.id}/${key}`,
         ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, `${project.id}/${key}`), onStep: step => { stepped = true; this.record(project, { type: 'step', role, ...where, ...step }); },
-        onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile: join(dir, 'usage.jsonl'),
+        onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile,
       });
     } catch (thrown) {
       this.running.delete(session);
