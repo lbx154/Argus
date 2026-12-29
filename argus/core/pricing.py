@@ -74,10 +74,10 @@ def model_price_for(model: str) -> ModelPrice | None:
     exact = MODEL_PRICES_USD_PER_MTOK.get(normalized)
     if exact is not None:
         return exact
-    for name, price in MODEL_PRICES_USD_PER_MTOK.items():
-        if normalized.startswith(name + "-"):
-            return price
-    return None
+    # A dated mini variant also matches its base model. Prefer the longest name.
+    prefixes = (name for name in MODEL_PRICES_USD_PER_MTOK if normalized.startswith(name + "-"))
+    match = max(prefixes, key=len, default=None)
+    return MODEL_PRICES_USD_PER_MTOK[match] if match is not None else None
 
 
 def quote_token_usage(
