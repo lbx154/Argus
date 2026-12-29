@@ -18,41 +18,50 @@ export function estimate(model: string, counts: Counts): number | null {
 }
 
 /** A missing ledger is normal before the first receipt. A well-formed unpriced receipt is distinct from damage. */
-export function projectSpending(project: Project, usageFile: string): { spent: number | null } | { error: string } {
+export function projectSpending(project: Project, usageFile: string): { spent: number | null; highWater?: NonNullable<Project['usageHighWater']> } | { error: string } {
   if (!project.tasks.some(task => (task.claim?.limits?.usd ?? 0) > 0)) return { spent: 0 };
   const reason = (detail: string) => ({ error: `This project has a spending limit, but Argus ${detail}. Check or repair usage.jsonl, then click Resume.` });
-  let contents: string;
+  let contents = '';
   try { contents = readFileSync(usageFile, 'utf8'); }
   catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return { spent: 0 };
-    return reason(`could not read the usage ledger${code ? ` (${code})` : ''}`);
+    if (code !== 'ENOENT') return reason(`could not read the usage ledger${code ? ` (${code})` : ''}`);
   }
-  let spent: number | null = 0;
+  let spent = 0, recorded = 0, receipts = 0;
+  let unpriced = false;
   let lineNumber = 0;
   for (const line of contents.split('\n')) {
     lineNumber++;
     if (!line.trim()) continue;
     try {
-      const cost = receiptCost(JSON.parse(line));
-      spent = spent === null || cost === null ? null : spent + cost;
-      if (spent !== null && !Number.isFinite(spent)) return reason(`found invalid usage costs at line ${lineNumber} of the usage ledger`);
+      const { cost, charged } = receiptCost(JSON.parse(line));
+      receipts++;
+      recorded += charged;
+      if (cost === null) unpriced = true;
+      else spent += cost;
+      if (!Number.isFinite(spent)) return reason(`found invalid usage costs at line ${lineNumber} of the usage ledger`);
     } catch { return reason(`found an invalid usage ledger entry at line ${lineNumber}`); }
   }
-  return { spent };
+  const previous = project.usageHighWater ?? { receipts: 0, spent: 0 };
+  if (receipts < previous.receipts || recorded < previous.spent) {
+    return reason('found that the usage ledger has less recorded spend or fewer receipts than previously recorded');
+  }
+  const highWater = receipts > previous.receipts || recorded > previous.spent ? { receipts, spent: recorded } : undefined;
+  return { spent: unpriced ? null : spent, ...highWater ? { highWater } : {} };
 }
 
 const validCost = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const validCount = (value: unknown): value is number => validCost(value) && Number.isSafeInteger(value);
 
-function receiptCost(row: unknown): number | null {
+function receiptCost(row: unknown): { cost: number | null; charged: number } {
   if (!isJsonObject(row)) throw new Error('Invalid receipt');
-  if (validCost(row.cost_usd)) return row.cost_usd;
+  if (validCost(row.cost_usd)) return { cost: row.cost_usd, charged: row.cost_usd };
   const { model, tokens, cost_usd } = row;
   if (cost_usd != null || !isJsonObject(tokens) || model != null && typeof model !== 'string') throw new Error('Invalid usage');
   const { input_tokens, output_tokens, cached_input_tokens = 0 } = tokens;
   if (!validCount(input_tokens) || !validCount(output_tokens) || !validCount(cached_input_tokens)) throw new Error('Invalid token counts');
-  return estimate(model ?? '', { input_tokens, output_tokens, cached_input_tokens });
+  // An estimate can change when the pricing table changes. The high water mark tracks recorded costs.
+  return { cost: estimate(model ?? '', { input_tokens, output_tokens, cached_input_tokens }), charged: 0 };
 }
 
 export function allowance(limits: Claim['limits'], created: string, spent: number | null, reminders?: { checkpoint: string; finish: string }) {

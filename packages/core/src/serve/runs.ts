@@ -66,7 +66,11 @@ export class Runs {
       const project = this.store.load(id);
       if (usageHeld(project)) return project.error ?? 'Check the usage ledger before resuming.';
       const spending = projectSpending(project, request.usageFile);
-      if ('spent' in spending) return;
+      if ('spent' in spending) {
+        const { highWater } = spending;
+        if (highWater) this.edit(id, current => { current.usageHighWater = highWater; });
+        return;
+      }
       this.cancelReview(id);
       this.edit(id, current => {
         (current.failures ??= []).push({ role: 'manager', task: null, error: spending.error, usageReadFailed: true });
@@ -92,6 +96,7 @@ export class Runs {
       throw new Error(error);
     }
     if (blockedBy) throw new Error(blockedBy);
+    if (result.usage) blocked();
     return result;
   }
 

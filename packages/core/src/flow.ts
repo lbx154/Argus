@@ -970,6 +970,9 @@ export class Flow {
       if ('error' in spending) {
         (project.failures ??= []).push({ role, task: task?.id ?? null, error: spending.error, usageReadFailed: true });
         this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', spending.error);
+      } else if (spending.highWater) {
+        project.usageHighWater = spending.highWater;
+        this.store.save(project);
       }
       return spending;
     };
@@ -1068,7 +1071,7 @@ export class Flow {
       // Storage trouble is a project-wide hold. Sending a Manager or retrying the task would incur another call.
       (project.failures ??= []).push({ role, task: task?.id ?? null, error: error!, usageWriteFailed });
       this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', error);
-    }
+    } else if (usage && !usageHeld(project)) checkSpending();
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
       ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {} });
     if (usageWriteFailed || usageHeld(project) && !handoff) return null;

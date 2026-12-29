@@ -169,12 +169,12 @@ function damagedLedger(t: TestContext, usd: number) {
   const usageFile = join(store.dir(id), 'usage.jsonl');
   writeFileSync(usageFile, '{"model":"unknown","tokens":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1},"cost_usd":null}\n{\n');
   const requests: AgentRequest[] = [];
-  const flow = new Flow(store, async r => {
+  const callAgent: CallAgent = async r => {
     requests.push(r);
     return { callId: 'test', threadId: 'manager', completed: true, error: null,
       handoff: { form: r.form, to: 'operator', letters: ['Done.'] }, model: 'test', usage: null, ms: 1 };
-  });
-  return { flow, id, requests, store, usageFile };
+  };
+  return { flow: new Flow(store, callAgent), id, requests, store, usageFile, callAgent };
 }
 
 test('a project with a spending limit holds dispatch until its usage ledger is repaired', async t => {
@@ -202,6 +202,36 @@ test('a time-only project still dispatches with a damaged usage ledger', async t
   await flow.say(id, 'Check the project');
   assert.equal((await flow.settled(id)).status, 'idle');
   assert.deepEqual(requests.map(r => r.role), ['manager']);
+});
+
+test('a capped project remembers its usage across ledger loss, truncation and restart', async t => {
+  const { flow, id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
+  rmSync(usageFile);
+  await flow.say(id, 'The first request has no ledger yet');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  const paid = '{"cost_usd":0.125}\n{"cost_usd":0}\n{"cost_usd":0.25}\n';
+  writeFileSync(usageFile, paid);
+  await flow.say(id, 'Read the existing receipts');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.equal(requests.length, 2);
+
+  for (const [label, remaining] of [
+    ['empty', ''], ['missing', null], ['fewer receipts', '{"cost_usd":0.125}\n{"cost_usd":0.25}\n'],
+    ['lower spend', '{"cost_usd":0}\n{"cost_usd":0}\n{"cost_usd":0.25}\n'],
+  ] as const) {
+    if (remaining === null) rmSync(usageFile);
+    else writeFileSync(usageFile, remaining);
+    const restarted = new Flow(store, callAgent);
+    const before: number = requests.length;
+    await restarted.say(id, `Check the ${label} ledger`);
+    assert.equal((await restarted.settled(id)).status, 'failed', label);
+    assert.equal(requests.length, before, label);
+    assert.match(store.load(id).error ?? '', /usage ledger has less .* than previously recorded.*Resume/);
+    writeFileSync(usageFile, paid);
+    restarted.resume(id);
+    assert.equal((await restarted.settled(id)).status, 'idle');
+    assert.equal(requests.length, before + 1);
+  }
 });
 
 test('planning estimates use cached input once, include earlier calls and keep unknown prices unknown', () => {
