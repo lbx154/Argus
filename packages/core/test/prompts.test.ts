@@ -81,7 +81,7 @@ test('ARGUS_SHARED gives separate state roots one skills folder and one wiki', t
   }
 });
 
-test("the team's tools: executable files listed by their first comment, first on every call's PATH", t => {
+test("the team's tools: executable files listed by their first comment, after system commands on PATH", t => {
   const home = mkdtempSync(join(os.tmpdir(), 'argus-tools-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const old = process.env.ARGUS_SHARED;
@@ -100,8 +100,8 @@ test("the team's tools: executable files listed by their first comment, first on
   const project = store.create({ workdir: home, request: '', backend: 'codex', model: null });
   const prompt = instructions('reviewer', project, store);
   assert.ok(prompt.includes(`The team's tools, commands on your PATH (${dir}):\n- digest: One screen on a project from its record\n`));
-  assert.deepEqual(withTools({ PATH: '/usr/bin' }, dir), { PATH: `${dir}${delimiter}/usr/bin` });
-  assert.deepEqual(withTools({ A: '1' }, dir).PATH?.split(delimiter)[0], dir);
+  assert.deepEqual(withTools({ PATH: '/usr/bin' }, dir), { PATH: `/usr/bin${delimiter}${dir}` });
+  assert.equal(withTools({ A: '1' }, dir).PATH?.split(delimiter).at(-1), dir);
 });
 
 test("the wiki's pages are listed with their length, which no one sees from a page's name", t => {

@@ -45,6 +45,19 @@ holds automatic work, including timed messages. The session and reported usage r
 receipt in `usage.failed` outside the Manager's conversation. Inspect storage and the call record
 before resuming. No file-based recovery can guarantee persistence when every write fails.
 
+For a project with a spending limit, `project.json` retains `usageHighWater` with `receipts` and
+`spentNanoUsd`. The receipt count and recorded costs, rounded per receipt to a billionth of a
+dollar, must both reach the last saved levels before dispatch.
+
+If the watermark is damaged, stop Argus and copy the project's `project.json` and any remaining
+`usage.jsonl` to a dated backup. Recover missing receipts from a trusted ledger backup and
+reconcile subsequent charges against the call records and provider receipts. Restore only
+`usageHighWater` in the current `project.json` from the last verified snapshot for the same
+project. Preserve any higher count or amount that can still be verified from the damaged
+snapshot or a later backup. Keep the original and restored files with a reconciliation note
+that records the date, receipt sources, count and amount. Restart Argus and click Resume. If
+the previous levels cannot be verified, keep the project on hold until they can be established.
+
 `project.json` is the only place a fact lives; events record changes and are never folded
 back into state. The work itself stays in the workdir.
 
@@ -221,8 +234,8 @@ read it, and the `learning` skill says what belongs in each. There is no recall,
 beyond what the roles do.
 
 The team also keeps tools, `tools/` beside them: executable files, each a command any role runs by
-name. Argus puts the folder first on every call's PATH and lists each tool in every role's standing
-instructions by the first comment after its shebang; a link or a file that cannot run is not listed.
+name. Argus adds the folder after host and pack commands on each call's PATH and lists each tool in
+every role's standing instructions by the first comment after its shebang; a link or a file that cannot run is not listed.
 The Engineer writes them, as it writes skills.
 
 The library is kept by those who use it: no step tidies it later, and no count or size decides
@@ -270,6 +283,16 @@ handing the team new work at the operator's word. A turn goes on next time in th
 backend reported, whether it ended, was cut off or failed, except that every review starts a
 fresh session. When `argus` starts, the projects a shutdown cut off, still `working`, go on. The
 live event stream is server-sent events, in both runtimes.
+
+After 32 consecutive turns without new progress by one role on its task (or by the Manager or
+Planner), Argus records a warning in the cockpit and tells the Manager once while the work continues.
+Reported edits, changes in the recent workspace files, new command activity, new hand-off conclusions,
+new instructions or verification results, and changes to the task plan count as progress. Argus samples
+metadata for recent visible workspace files at the start and at the threshold. In the project configuration
+API, `ARGUS_SKILL_NO_PROGRESS_TURNS` sets the limit and `ARGUS_SKILL_NO_PROGRESS_MODE` selects `off`, `warn`,
+or `pause`. In `pause` mode Argus stops dispatch, lets turns already under way finish, and starts a new count
+on Resume. The operator can still explicitly run a model probe or a rewrite during the pause. Setting either
+knob to `default` restores its default.
 
 Files attached to a message are uploaded as they are picked, small ones at once and a large one
 in parts, into the

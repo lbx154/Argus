@@ -12,9 +12,11 @@ import type { Backend, Role, Step, Usage } from './types.js';
 
 /** `idle`: no letter is waiting for anyone but the operator; `asking`: nothing goes on but what
  * waits for the operator's answers; `failed`: nothing goes on but what waits for the operator to
- * resume failed turns; `stopped`: the operator stopped the work, and no turn starts till they
- * resume it or ask the Manager for more. */
+ * resume failed turns; `stopped`: work waits for the operator after a Stop or a pause for lack of progress. */
 export type Status = 'working' | 'asking' | 'stopped' | 'failed' | 'idle';
+export const DEFAULT_NO_PROGRESS_LIMIT = 32;
+export const NO_PROGRESS_MODES = ['off', 'warn', 'pause'] as const;
+export type NoProgressMode = typeof NO_PROGRESS_MODES[number];
 /** A task opens with a letter to the Engineer and closes with a letter from it, or from its
  * Reviewer, to anyone but the two of them. */
 export type TaskStatus = 'open' | 'closed' | 'unestablished';
@@ -40,6 +42,8 @@ export interface Task {
   /** Where it works, set as it begins: the workspace itself, or a git worktree of its own when
    * another open task already works in the workspace (base: the commit it was made from). */
   place?: 'workspace' | { dir: string; base: string };
+  /** A closed worktree's recovery notice, saved with the task even if its event cannot be appended. */
+  worktreeWarning?: string;
   /** Argus's commits of the task's files, uncommitted ones included: as the task began, as it was last
    * handed to its Reviewer (`last`), and the one before that (`before`). */
   frozen?: { start: string; last?: string; before?: string };
@@ -63,6 +67,8 @@ export interface Failure {
   unpaid?: true;
   /** Only the operator can resume after a failed accounting write. */
   usageWriteFailed?: true;
+  /** A project spending limit cannot be checked against a damaged ledger. */
+  usageReadFailed?: true;
 }
 
 export interface OperatorMessage { text: string; request_id?: string; attachments?: UploadedAttachment[] }
@@ -89,6 +95,12 @@ export interface Project {
   /** Tokens of context past which a role's session is replaced by a fresh one, which searches the old
    * one's record for what it needs instead of reading it all again at every step; absent, never. */
   freshAt?: number;
+  /** Consecutive turns without new work allowed for a role on one task, or for the Manager or Planner. */
+  noProgressLimit?: number;
+  /** What to do when a role reaches the limit: absent, warn once and keep going. */
+  noProgressMode?: NoProgressMode;
+  /** Why the project stopped dispatching until the operator explicitly resumes it. */
+  progressHold?: string;
   /** Each session's context at its last step, by the session's key, as its backend reported it. */
   contexts?: Record<string, number>;
   /** Where the project is published: a GitHub `owner/repo` or a git URL; Argus pushes the workspace's
@@ -98,6 +110,8 @@ export interface Project {
   moved?: string[];
   /** A role's own model, one of the project's backend, where the operator set one: its calls use it in place of `model`. */
   models?: Partial<Record<Role, string>>;
+  /** Highest receipt count and known spend observed in a capped project's usage ledger. */
+  usageHighWater?: { receipts: number; spentNanoUsd: number };
   /** The project's name: the operator's, or fixed by the first request's Manager turn;
    * absent, the page names it by its request. */
   name?: string;
@@ -136,7 +150,7 @@ export interface Project {
 }
 
 /** An accounting failure needs the operator's attention before any automatic wake or retry. */
-export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed);
+export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed || failure.usageReadFailed);
 
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }
@@ -159,7 +173,7 @@ export type FlowEvent =
   /** A letter written during a turn, to its readers and copied to others, as the work goes on. */
   | { type: 'letter'; role: Role; task?: string; to: string[]; cc: string[]; text: string }
   | { type: 'task.added'; task: Task }
-  | { type: 'task.closed'; task: string; unestablished?: string }
+  | { type: 'task.closed'; task: string; unestablished?: string; worktreeWarning?: string }
   | { type: 'claim.checked'; task: string; receipt: Receipt }
   | { type: 'task.worktree'; task: string; dir?: string; base?: string; removed?: true; kept?: true; error?: string }
   /** A session past the project's limit of context, replaced by a fresh one; `calls` hold its record. */
@@ -168,6 +182,7 @@ export type FlowEvent =
   /** The Manager's letter sent a failed turn on (its task's, or the Planner's), the `times`-th time for it. */
   | { type: 'sent.on'; by: 'manager'; task?: string; role?: Role; times: number }
   | { type: 'session.fresh'; role: Role; task?: string; context: number | 'moved'; calls: string[] }
+  | { type: 'progress.warning'; role: Role; task?: string; text: string }
   | ({ type: 'step'; role: Role; task?: string } & Step)
   | { type: 'status'; status: Status; error?: string };
 
@@ -233,9 +248,7 @@ export class Store {
   }
 
   save(project: Project): void {
-    const path = join(this.dir(project.id), 'project.json');
-    writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(project, null, 2) + '\n');
-    replace(`${path}.${process.pid}.tmp`, path);
+    writeAtomically(join(this.dir(project.id), 'project.json'), JSON.stringify(project, null, 2) + '\n');
   }
 
   append(id: string, event: FlowEvent): void {
@@ -281,6 +294,12 @@ function endsLine(path: string): boolean {
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
+
+export function writeAtomically(path: string, text: string): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, text);
+  replace(temp, path);
+}
 
 /** Rename `from` over `to`. Windows refuses while another program (a virus scanner, an indexer)
  * has `to` open, which lasts a moment: it is tried again for up to two seconds. */

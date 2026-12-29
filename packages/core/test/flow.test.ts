@@ -9,11 +9,12 @@ import { join } from 'node:path';
 import type { AgentRequest, CallAgent, Role } from '../src/types.js';
 import { Store, type FlowEvent, type Project, type Question } from '../src/store.js';
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
-import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace } from '../src/serve/views.js';
+import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace, webEvents } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
-import { packsHome, refusedPrompt, SKILLS, wikiHome } from '../src/prompts.js';
+import { packsHome, refusedPrompt, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
+import { makeWorktree } from '../src/worktrees.js';
 
 /** One scripted turn: the role expected, and the letter it ends with (no `to`: none). */
 interface Step {
@@ -47,6 +48,8 @@ interface Step {
   says?: string;
   /** Commands the turn runs as it goes, as its steps. */
   commands?: string[];
+  /** Content written by a command, without a separate edit event. */
+  fileContent?: string;
 }
 
 function agent(steps: Step[], controller?: AbortController): { callAgent: CallAgent; requests: AgentRequest[] } {
@@ -60,6 +63,7 @@ function agent(steps: Step[], controller?: AbortController): { callAgent: CallAg
     if (step.later) await new Promise(resolve => setImmediate(resolve));
     if (step.says) request.onStep?.({ kind: 'message', text: step.says });
     for (const command of step.commands ?? []) request.onStep?.({ kind: 'command', text: command });
+    if (step.fileContent !== undefined) writeFileSync(join(request.cwd, 'candidate.txt'), step.fileContent);
     for (const { to, cc = [], text, refused } of step.posts ?? []) {
       const post = boxAt(new URL(request.letters!).pathname.split('/').pop()!)!;
       if (refused) await assert.rejects(post(to, cc, text), refused);
@@ -105,6 +109,97 @@ const team = (requests: AgentRequest[]): AgentRequest[] => requests.filter(reque
 /** The Manager reads a copy of a task that closed to the Planner, and has nothing to change. */
 const noted: Step = { role: 'manager', to: 'manager', letter: 'The course holds.' };
 const report: Step = { role: 'manager', to: 'operator', letter: 'summary.py prints the totals; checked against data.csv.' };
+
+test('a repeating role pauses the project and Resume takes up the saved work', async t => {
+  const repeat: Step = { role: 'engineer', to: 'engineer', letter: 'Keep checking.', commands: ['node verify.mjs'] };
+  const { flow, store, id, callAgent, requests, events } = await setup(t, [
+    toEngineer, repeat, repeat, repeat,
+    { role: 'engineer', to: 'manager', letter: 'Verification is complete.' }, report, report,
+  ]);
+  flow.edit(id, project => { project.noProgressLimit = 2; project.noProgressMode = 'pause'; });
+
+  const stopped = await say(flow, id, 'Check the results');
+  assert.equal(stopped.status, 'stopped');
+  assert.match(stopped.error ?? '', /Engineer.*t1.*2 consecutive turns.*Resume/i);
+  assert.equal(stopped.tasks[0]?.status, 'open');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 3);
+  const saved = store.load(id);
+  assert.equal(daemon(saved, { since: null, calls: [], requests: [] }).resumable, true);
+  assert.ok(webEvents(readEvents(store, id)).some(event => event.type === 'life.status' && event.text === stopped.error));
+  assert.ok(events().some(event => event.type === 'status' && event.status === 'stopped' && event.error === stopped.error));
+
+  const restarted = new Flow(store, callAgent);
+  assert.equal(await restarted.say(id, 'Check one more result after Resume'), null);
+  assert.equal(requests.length, 4);
+  assert.equal(store.load(id).status, 'stopped');
+  restarted.resume(id);
+  const done = await restarted.settled(id);
+  assert.equal(done.status, 'idle');
+  assert.equal(done.error, null);
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.ok(requests.filter(request => request.role === 'engineer').at(-1)?.resume);
+});
+
+test('new commands keep a long read-only search going', async t => {
+  const attempts = 40;
+  const { flow, id, requests } = await setup(t, [
+    toEngineer,
+    ...Array.from({ length: attempts }, (_, index): Step => ({
+      role: 'engineer', to: 'engineer', letter: '', commands: [`node search.mjs --seed ${index}`],
+    })),
+    { role: 'engineer', to: 'manager', letter: 'Finished the search.' }, report,
+  ]);
+  const done = await say(flow, id, 'Try the seeds');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, attempts + 1);
+});
+
+test('a new review reason counts as progress before the next dispatch', async t => {
+  const repeat: Step = { role: 'engineer', to: 'engineer', letter: 'Continue the search.' };
+  let observed = 0;
+  const { home, flow, id, requests } = await setup(t, [
+    toEngineer, repeat, repeat, repeat,
+    { role: 'engineer', to: 'manager', letter: 'The result addresses the review.' }, report,
+  ], undefined, { onEvent: event => {
+    if (event.type !== 'handoff' || event.role !== 'engineer' || ++observed !== 3) return;
+    flow.edit(id, project => {
+      (project.tasks[0]!.unread ??= []).push({ from: 'reviewer', text: 'The last case needs a negative input.' });
+    });
+  } });
+  const workdir = join(home, 'workspace');
+  mkdirSync(workdir);
+  flow.edit(id, project => { Object.assign(project, { workdir, noProgressMode: 'pause', noProgressLimit: 2 }); });
+  const done = await say(flow, id, 'Finish the search');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.match(requests.filter(request => request.role === 'engineer').at(-1)?.prompt ?? '', /last case needs a negative input/);
+});
+
+for (const scenario of ['reasoning', 'file changes', 'off'] as const) test(`a 40-turn ${scenario} run only alerts for a quiet role in warn mode`, async t => {
+  const attempts = 40;
+  const warning = scenario === 'reasoning';
+  const { home, flow, id, requests, events } = await setup(t, [
+    toEngineer,
+    ...Array.from({ length: attempts }, (_, index): Step => ({
+      role: 'engineer', to: 'engineer', letter: 'Continue the search.',
+      ...scenario === 'file changes' ? { commands: ['lake build'], fileContent: `Candidate ${index + 10}` } : { says: `Examining case ${index}` },
+    })),
+    { role: 'engineer', to: 'manager', letter: 'Finished the search.' },
+    ...warning ? [noted] : [], report,
+  ]);
+  const workdir = join(home, 'workspace');
+  mkdirSync(workdir);
+  if (scenario === 'file changes') writeFileSync(join(workdir, 'candidate.txt'), 'Candidate 00');
+  flow.edit(id, project => Object.assign(project, { workdir, ...scenario === 'off' ? { noProgressMode: 'off' } : {} }));
+
+  const done = await say(flow, id, 'Finish the search');
+  assert.equal(done.status, 'idle');
+  assert.equal(done.tasks[0]?.status, 'closed');
+  assert.equal(requests.filter(request => request.role === 'engineer').length, attempts + 1);
+  assert.equal(events().filter(event => event.type === 'progress.warning').length, Number(warning));
+  assert.equal(requests.filter(request => request.role === 'manager' && /made no new progress/.test(request.prompt)).length, Number(warning));
+});
 
 test('a project or task is named by the first sentence of its letter, not the paragraph it opens with', () => {
   assert.equal(title('撰写《一瞬与一地》硕士论文初稿，用户要求3万字以上。研究概要：以游客为主体；我已向用户询问材料。\n第二行'),
@@ -589,6 +684,47 @@ test('a refused hand-off goes back to its writer once, in its session, with why'
   ]);
   assert.equal((await say(flow, id, 'Make me a CSV summary tool')).status, 'idle');
   assert.deepEqual([requests[2]?.resume, requests[2]?.prompt], ['engineer-2', refusal]);
+});
+
+test('a refused hand-off retry tells the resumed session about a newly added skill', async t => {
+  const { home, store, id, callAgent, requests } = await setup(t, [report, { role: 'manager' }, report, report]);
+  let turn = 0;
+  const flow = new Flow(store, async request => {
+    if (++turn === 2) {
+      const skill = join(skillsHome(home), 'new-team-skill');
+      mkdirSync(skill);
+      writeFileSync(join(skill, 'SKILL.md'), '---\ndescription: Check the result.\n---\n');
+    }
+    return callAgent(request);
+  });
+  await say(flow, id, 'first');
+  await say(flow, id, 'second');
+  await say(flow, id, 'third');
+  assert.equal(requests[2]!.resume, requests[1]!.resume);
+  assert.ok(requests[2]!.prompt.endsWith(refusal));
+  assert.match(requests[2]!.prompt, /new-team-skill: Check the result\./);
+  assert.doesNotMatch(requests[3]!.prompt, /new-team-skill/);
+});
+
+for (const failure of ['throws', 'cut'] as const) test(`a failed call leaves new standing instructions pending (${failure})`, async t => {
+  const { home, store, flow, id, requests } = await setup(t, [
+    report, { role: 'manager', ...failure === 'throws' ? { throws: 'version handshake failed' } : { cut: true } }, report, report,
+  ]);
+  await say(flow, id, 'Open the session');
+  const before = store.load(id).instructed?.manager;
+  const skill = join(skillsHome(home), 'verify-team-result');
+  mkdirSync(skill);
+  writeFileSync(join(skill, 'SKILL.md'), '---\ndescription: Check the result.\n---\n');
+
+  assert.equal((await say(flow, id, 'Use the new skill')).status, 'failed');
+  assert.match(requests[1]!.prompt, /verify-team-result/);
+  assert.equal(store.load(id).instructed?.manager, before);
+  flow.resume(id);
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.equal(requests[2]!.resume, requests[1]!.resume);
+  assert.match(requests[2]!.prompt, /verify-team-result/);
+  await say(flow, id, 'One more request');
+  assert.doesNotMatch(requests[3]!.prompt, /verify-team-result/);
 });
 
 test('a turn that keeps ending without its form goes back three times in its session, then is a failed call: recorded, and nothing runs after it', async t => {
@@ -1591,6 +1727,45 @@ function checkout(dir: string): void {
   git('commit', '-q', '-m', 'start');
 }
 
+for (const withdraw of [false, true]) test(`an unconfirmed worktree stop survives ${withdraw ? 'a withdrawal event write failure' : 'normal task closure'}`, async t => {
+  const { home, store, flow, id, callAgent, requests } = await setup(t, withdraw ? [
+    { role: 'planner', to: 'engineer', letters: ['Stop t1.'], tasks: [{ task: 't1', after: [], withdraw: true }] },
+  ] : [{ role: 'engineer', to: 'manager', letter: 'Result ready.' }, report]);
+  checkout(home);
+  const place = makeWorktree(home, 't1');
+  flow.edit(id, project => {
+    Object.assign(project, { status: 'stopped' });
+    project.tasks.push({ id: 't1', title: 'Result', objective: 'Write the result', from: 'planner', status: 'open', holder: 'engineer', note: null, place });
+    if (withdraw) {
+      project.questions.push({ role: 'engineer', task: 't1', question: 'Can I proceed?' });
+      project.inbox.push('Withdraw this task.');
+    }
+  });
+  callAgent.close = async () => { throw new Error('test close failure'); };
+  if (withdraw) {
+    const append = store.append.bind(store);
+    t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+      if (event.type === 'task.closed') throw new Error('test event append failure');
+      append(key, event);
+    });
+  }
+  flow.resume(id);
+  await flow.settled(id);
+
+  const saved = store.load(id);
+  const reason = /could not confirm.*stopped.*check may be incomplete/i;
+  assert.equal(saved.tasks[0]?.status, 'closed');
+  assert.ok(existsSync(place.dir));
+  assert.match(saved.tasks[0]?.worktreeWarning ?? '', reason);
+  assert.match(progressMap(store, saved, 0, []).tasks.find(task => task.id === 't1')?.latest_action?.text ?? '', reason);
+  assert.match(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), reason);
+  if (withdraw) {
+    assert.ok(saved.forManager?.some(letter => typeof letter !== 'string' && reason.test(letter.text)));
+  } else {
+    assert.ok(requests.some(request => request.role === 'manager' && reason.test(request.prompt)));
+  }
+});
+
 test('a task that begins while another works in a git workspace works in a worktree of its own, and the Planner is told so', async t => {
   let release = (): void => {};
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -1621,6 +1796,7 @@ test('a task that begins while another works in a git workspace works in a workt
   assert.ok(made);
   assert.deepEqual(project.tasks.map(task => typeof task.place === 'object' ? task.id : task.place), ['workspace', 't2']);
   assert.ok(events().some(event => event.type === 'task.worktree' && event.task === 't2' && event.kept));
+  assert.ok(!events().some(event => event.type === 'task.closed' && 'worktreeWarning' in event));
   assert.ok(existsSync(join(home, '.argus-worktrees', 't2')));
   // Its task is closed and cannot delete it now: PROGRESS.md says it is there and how much it holds,
   // for the Manager, who keeps the disk in view, to have it cleared.
@@ -1632,6 +1808,97 @@ test('a task that begins while another works in a git workspace works in a workt
   spawnSync('git', ['worktree', 'remove', '--force', join(home, '.argus-worktrees', 't2')], { cwd: home });
   (flow as unknown as { record(project: Project, event: FlowEvent): void }).record(project, { type: 'status', status: 'idle' });
   assert.doesNotMatch(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), /Worktrees closed tasks left/);
+});
+
+for (const withdraw of [false, true]) test(`undelivered work is kept and reported when a worktree task is ${withdraw ? 'withdrawn' : 'closed'}`, async t => {
+  let releaseFirst = (): void => {};
+  let releaseSecond = (): void => {};
+  const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  let stoppedPendingBeforeDrain = false;
+  const { home, store, flow, id, requests, events, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['Parse the first file', 'Parse the second file', ...withdraw ? ['Check the second file'] : []],
+      ...withdraw ? { tasks: [{ task: '', after: [] }, { task: '', after: [] }, { task: '', after: ['t2'] }] } : {} },
+    { role: 'engineer', waits: first, to: 'planner', letter: 'Parsed the first file.' },
+    { role: 'engineer', waits: second, ...withdraw ? { cut: true } : { to: 'planner', letter: 'Parsed the second file.' } },
+    noted, noted,
+    withdraw ? { role: 'planner', to: 'engineer', letters: ['Stop t2.', 'Stop t3.'],
+      tasks: [{ task: 't2', after: [], withdraw: true }, { task: 't3', after: [], withdraw: true }] }
+      : { role: 'planner', to: 'planner', letter: 'Waiting for the first file.' },
+    { role: 'planner', to: 'planner', letter: '' },
+  ]);
+  checkout(home);
+  const worktree = join(home, '.argus-worktrees', 't2');
+  let closed: Project | undefined;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.closed' && event.task === 't2') closed = store.load(id);
+  });
+  await flow.say(id, 'Parse both files');
+  while (!requests.some(request => request.cwd === worktree)) await new Promise(resolve => setImmediate(resolve));
+  if (withdraw) {
+    const active = requests.find(request => request.cwd === worktree);
+    assert.ok(active?.signal);
+    let registered = true;
+    let stoppedPending = false;
+    active.signal.addEventListener('abort', () => {
+      registered = false;
+      setImmediate(() => {
+        stoppedPendingBeforeDrain = stoppedPending;
+        writeFileSync(join(worktree, 'second.txt'), 'unsaved in the workspace\n');
+        releaseSecond();
+      });
+    }, { once: true });
+    // Aborting a live call takes it out of the session registry before its process stops.
+    callAgent.close = async prefix => {
+      if (prefix.endsWith('/t3.')) stoppedPending = true;
+      if (prefix.endsWith('/t2.') && registered) await second;
+    };
+    releaseFirst();
+  } else {
+    writeFileSync(join(worktree, 'second.txt'), 'committed in the worktree\n');
+    const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: worktree }).status, 0);
+    git('add', 'second.txt');
+    git('commit', '-qm', 'second');
+    const closing = gate();
+    const drained = gate();
+    t.after(drained.open);
+    t.after(releaseFirst);
+    callAgent.close = async prefix => {
+      if (!prefix.endsWith('/t2.')) return;
+      closing.open();
+      await drained.shut;
+    };
+    releaseSecond();
+    await closing.shut;
+    // Another turn can save the project while this task's CLI is still stopping.
+    flow.edit(id, project => { project.name = 'Parse both files'; });
+    const whileStopping = store.load(id).tasks.find(task => task.id === 't2')?.status;
+    drained.open();
+    while (!events().some(event => event.type === 'task.closed' && event.task === 't2')) await new Promise(resolve => setImmediate(resolve));
+    releaseFirst();
+    await flow.settled(id);
+    assert.equal(whileStopping, 'open');
+    assert.ok(closed?.inbox.some(letter => letter.includes('Parsed the second file.')));
+    assert.ok(closed?.forManager?.some(letter => typeof letter !== 'string' && letter.text.includes('Parsed the second file.')));
+  }
+  const project = await flow.settled(id);
+  assert.equal(project.status, 'idle');
+  if (withdraw) {
+    assert.equal(stoppedPendingBeforeDrain, true);
+    assert.equal(project.tasks.find(task => task.id === 't3')?.place, undefined);
+  }
+  assert.ok(existsSync(join(worktree, 'second.txt')));
+  assert.ok(!existsSync(join(home, 'second.txt')));
+  const reason = withdraw ? /uncommitted changes/ : /commits outside the workspace history/;
+  const receipt = events().find(event => event.type === 'task.closed' && event.task === 't2');
+  assert.match(receipt && 'worktreeWarning' in receipt ? String(receipt.worktreeWarning) : '', reason);
+  assert.ok(requests.some(request => request.role === 'manager' && reason.test(request.prompt)));
+  const rows = conversationRows(readRecord(store, id), project, { since: null, calls: [], requests: [] });
+  assert.ok(rows.some(row => row.item_id === 't2' && reason.test(String(row.progress))));
+  assert.match(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), reason);
 });
 
 test('a task that deletes its own worktree goes on in the workspace: its Reviewer starts there, on a frozen candidate (replays worktree-deleted)', async t => {
@@ -2191,6 +2458,31 @@ test('editing a wiki page does not give resumed sessions their standing instruct
   writeFileSync(join(wiki, 'pitfalls.md'), 'new\n');
   await say(flow, id, 'third');
   assert.match(requests[2]!.prompt, /^## Your standing instructions, as they now are[\s\S]*pitfalls\.md/);
+});
+
+test('library changes are saved in shared checkpoints after any role writes them', async t => {
+  const { home, store, id, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letter: 'Add the CSV summary.' },
+    { role: 'engineer', to: 'reviewer', letter: 'Added.' },
+    { role: 'reviewer', to: 'planner', letter: 'Accepted.' },
+    noted, { role: 'planner', to: 'manager', letter: 'Done.' }, report,
+  ]);
+  const written = new Set<Role>();
+  const flow = new Flow(store, async request => {
+    const { role } = request;
+    if (role !== 'engineer' && !written.has(role)) {
+      written.add(role);
+      writeFileSync(join(wikiHome(home), `${role}.md`), `A lesson from the ${role}.\n`);
+    }
+    return callAgent(request);
+  });
+  assert.equal((await say(flow, id, 'Build the summary')).status, 'idle');
+  for (const role of ['manager', 'planner', 'reviewer']) {
+    const log = spawnSync('git', [`--git-dir=${join(home, '.library.git')}`, 'log', '-1', '--format=%s', '--', `wiki/${role}.md`], { cwd: home, encoding: 'utf8' });
+    assert.equal(log.status, 0, log.stderr);
+    assert.match(log.stdout, new RegExp(`^Library checkpoint after ${role} `));
+  }
 });
 
 test("two looks at once on a task take turns in the task's one Reviewer session, and one that fails holds nothing up: the Engineer hears of it", async t => {

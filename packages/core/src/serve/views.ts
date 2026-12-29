@@ -212,7 +212,10 @@ export function webEvents(events: Recorded[], fold: Fold = newFold()): EventMsg[
         break;
       }
       case 'status':
-        if (event.status === 'failed') row('life.status', { operator_alert: true, text: event.error ?? 'The work stopped.' });
+        if (event.status === 'failed' || event.status === 'stopped' && event.error) row('life.status', { operator_alert: true, text: event.error ?? 'The work stopped.' });
+        break;
+      case 'progress.warning':
+        row('life.status', { operator_alert: true, text: event.text, ...where });
         break;
     }
   }
@@ -626,7 +629,7 @@ export function projectRow(store: Store, project: Project, live: Live): ProjectR
     workdir: project.workdir, last_active: lastActive(store, project.id),
     daemon_alive: since !== null, daemon_pid: since === null ? null : process.pid,
     work_status: projectStatus(project, live, reading.activityAt),
-    last_message: project.status === 'failed' ? project.error ?? '' : reading.lastReply,
+    last_message: project.progressHold ?? (project.status === 'failed' ? project.error ?? '' : reading.lastReply),
     spend_usd: summary.cost_usd, spend_status: summary.pricing_status as NonNullable<ProjectRow['spend_status']>,
     ...project.chief ? { chief: true } : {}, repeat: project.repeat ?? null, every: project.every ?? null, on_rest: project.onRest ?? null,
   };
@@ -709,7 +712,8 @@ function foldMap(reading: MapReading, event: Recorded, line: number): void {
   }
   else if (event.type === 'task.closed') {
     closed.set(event.task, ts);
-    if (event.unestablished) action(event.task, 'argus', 'Not established. ' + event.unestablished);
+    const notices = [event.unestablished ? 'Not established. ' + event.unestablished : '', event.worktreeWarning].filter(Boolean);
+    if (notices.length) action(event.task, 'argus', notices.join('\n\n'));
   }
   else if (event.type === 'step' && event.task && event.kind === 'message') action(event.task, event.role, event.text);
   else if (event.type === 'handoff') {
@@ -748,9 +752,11 @@ function foldMap(reading: MapReading, event: Recorded, line: number): void {
 export function taskPresentation(reading: MapReading, project: Project, id: string, preview = false) {
   const question = asked(project, id);
   const action = question ? undefined : reading.actions.get(id);
+  const warning = reading.closed.has(id) ? undefined : project.tasks.find(task => task.id === id)?.worktreeWarning;
   const request = [...reading.qa.values()].find(card => card.id === reading.follows.get(id));
   return {
-    latest_action: action ? { role: action.role, text: preview ? action.preview : action.text, ts: action.ts } : undefined,
+    latest_action: warning ? { role: 'argus', text: preview ? mapExcerpt(warning) : warning, ts: action?.ts ?? reading.added.get(id) ?? seconds(project.created) }
+      : action ? { role: action.role, text: preview ? action.preview : action.text, ts: action.ts } : undefined,
     result_paths: reading.closed.has(id) && !project.tasks.some(task => task.id === id && task.status === 'unestablished') ? request?.result_paths ?? [] : [],
   };
 }

@@ -42,7 +42,7 @@ export function preview(store: Store, project: (id: string) => Project, result: 
   const [before, after] = (source?.hostname ?? '*.localhost').split('*') as [string, string];
   // The entire template namespace is static-only, including unknown identifiers.
   const keyOf = (hostname: string): string | undefined => {
-    const name = hostname.replace(/\.$/, '');
+    const name = hostname.toLowerCase().replace(/\.$/, '');
     return name.startsWith(before) && name.endsWith(after) && name.length >= before.length + after.length
       ? name.slice(before.length, name.length - after.length) : undefined;
   };
@@ -57,7 +57,7 @@ export function preview(store: Store, project: (id: string) => Project, result: 
         || !!fallbackPort && Number(url.port || (url.protocol === 'https:' ? 443 : 80)) === fallbackPort;
     } catch { return true; }
   };
-  const handle = (request: IncomingMessage, response: ServerResponse, keyedPath = false) => {
+  const handle = async (request: IncomingMessage, response: ServerResponse, keyedPath = false) => {
     try {
       const incoming = requestOrigin(request);
       const url = new URL(request.url ?? '/', 'http://localhost');
@@ -77,12 +77,12 @@ export function preview(store: Store, project: (id: string) => Project, result: 
         return;
       }
       if (!found) throw new HttpError(404, 'Not Found');
-      sendFile(request, response, found.file, found.stat.size, {
-        'content-type': typeOf(found.file, found.path)[1], 'x-content-type-options': 'nosniff',
-        'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-      });
       if (request.method === 'GET') response.once('finish', () => {
         if (response.statusCode === 200 || response.statusCode === 206) site.paths.add(found.path);
+      });
+      await sendFile(request, response, found.file, {
+        'content-type': typeOf(found.file, found.path)[1], 'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
       });
     } catch (error) {
       response.writeHead(error instanceof HttpError ? error.status : error instanceof URIError ? 400 : 500, { 'content-type': 'text/plain; charset=utf-8' })

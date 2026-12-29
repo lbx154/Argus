@@ -30,6 +30,7 @@ export const pi: StartBackend = (request, { confined, schema, stem }) => {
   let last: Record<string, unknown> | null = null;
   let model: string | null = null;
   let usage: Usage | null = null;
+  let context: number | undefined;
   const consume = (event: Record<string, unknown>): (Step | null)[] => {
     if (event.type === 'session' && typeof event.id === 'string') threadId = event.id;
     else if (event.type === 'agent_settled') settled = event.aborted !== true;
@@ -40,14 +41,16 @@ export const pi: StartBackend = (request, { confined, schema, stem }) => {
       const row: Record<string, unknown> = isJsonObject(message.usage) ? message.usage : {};
       const cost = isJsonObject(row.cost) ? row.cost.total : undefined;
       usage ??= { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 };
-      usage.input_tokens += count(row.input) + count(row.cacheRead) + count(row.cacheWrite);
+      const input = count(row.input) + count(row.cacheRead) + count(row.cacheWrite);
+      if (input > 0) context = input;
+      usage.input_tokens += input;
       usage.cached_input_tokens += count(row.cacheRead);
       usage.output_tokens += count(row.output);
       usage.reasoning_output_tokens += count(row.reasoning);
       usage.cost_usd = typeof cost !== 'number' || usage.cost_usd === null ? null : usage.cost_usd + cost;
       const content = Array.isArray(message.content) ? message.content.filter(isJsonObject) : [];
-      return content.map(part => part.type === 'text' ? said(part.text) : part.type === 'thinking' ? thought([part.thinking])
-        : part.type === 'toolCall' ? used(part.name, part.arguments) : null);
+      return content.flatMap(part => part.type === 'toolCall' ? used(part.name, part.arguments)
+        : [part.type === 'text' ? said(part.text) : part.type === 'thinking' ? thought([part.thinking]) : null]);
     }
     return [];
   };
@@ -63,6 +66,7 @@ export const pi: StartBackend = (request, { confined, schema, stem }) => {
       const content = Array.isArray(last?.content) ? last.content.filter(isJsonObject) : [];
       return {
         threadId: threadId ?? (request.signal?.aborted ? request.resume ?? null : null), completed: settled && !failed, model: model ?? request.model ?? null, usage,
+        ...context !== undefined ? { context } : {},
         error: failed ? String(last?.errorMessage || `Pi reported ${String(last?.stopReason)}.`) : null,
         output: content.find(part => part.type === 'toolCall' && part.name === tool.name)?.arguments,
       };

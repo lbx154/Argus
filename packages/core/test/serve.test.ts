@@ -10,6 +10,7 @@ import corePackage from '../package.json' with { type: 'json' };
 import { inspectApiMeta, REQUIRED_API_CAPABILITIES, requireSnapshotContract, type ConversationPage, type EventMsg, type Snapshot } from '@argus/contracts';
 import type { AgentRequest, CallAgent, HandOff, Role } from '../src/types.js';
 import { SKILLS } from '../src/prompts.js';
+import { Progress } from '../src/progress.js';
 import { Store } from '../src/store.js';
 import { agentEnv } from '../src/agent/sandbox.js';
 import { serve } from '../src/serve/index.js';
@@ -557,6 +558,47 @@ test('a closing handoff without files clears earlier open files and does not inf
   store.append(project.id, { type: 'handoff', task: 't1', role: 'reviewer', to: 'manager', letter: 'See report.md.' });
   store.append(project.id, { type: 'task.closed', task: 't1' });
   assert.deepEqual((await get<ProgressMap>(`/api/projects/${project.id}/map`)).tasks[0]!.result_paths, []);
+});
+
+for (const empty of [false, true]) test(empty ? 'startup redraws a newer but empty progress page'
+  : 'startup redraws the progress page when only the closed worktree snapshot survived', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-progress-restart-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const store = new Store(home);
+  const project = store.create({ workdir: '', request: 'Write a report.', backend: 'codex', model: null });
+  const worktree = join(home, 'worktree');
+  await mkdir(worktree);
+  const task = { id: 't1', title: 'Report', objective: 'Write a report.', from: 'manager', status: 'open', holder: 'engineer', note: null,
+    place: { dir: worktree, base: 'start' } } as const;
+  project.tasks.push(task);
+  store.save(project);
+  const event = { type: 'task.added', task } as const;
+  store.append(project.id, event);
+  new Progress(store).note(project, event);
+  const page = join(store.dir(project.id), 'PROGRESS.md');
+  const journal = join(store.dir(project.id), 'events.jsonl');
+  const previous = await readFile(journal, 'utf8');
+  assert.match(await readFile(page, 'utf8'), /open, with the Engineer/);
+  await utimes(page, 1, 1);
+
+  const warning = 'Argus could not confirm the task stopped. The worktree check may be incomplete.';
+  store.save({ ...project, status: 'stopped', tasks: [{ ...task, status: 'closed', worktreeWarning: warning }] });
+  if (empty) {
+    await writeFile(page, '');
+    const later = new Date(Date.now() + 60_000);
+    await utimes(page, later, later);
+    assert.ok((await stat(page)).mtimeMs > (await stat(join(store.dir(project.id), 'project.json'))).mtimeMs);
+  }
+  // The process exited before appending the close event or updating the Markdown.
+  const served = await serve({ store: new Store(home), backend: 'codex', model: null, port: 0, web: home,
+    callAgent: async () => { throw new Error('No agent call expected'); } });
+  t.after(() => served.close());
+  const response = await fetch(`${served.url}/api/projects/${project.id}/progress`);
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.ok(text.includes(warning));
+  assert.match(text, /\| t1 \| Report \| closed \|/);
+  assert.equal(await readFile(journal, 'utf8'), previous);
 });
 
 test('the map shows each task and the letters written about it, and a task its calls and their letters', async t => {

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { models } from '../src/agent/models.js';
 import { Store } from '../src/store.js';
 import { cliEnvironment } from './helpers/cliEnvironment.js';
 import { serve } from '../src/serve/index.js';
-import { mobileOrigins } from '../src/serve/setup.js';
+import { mobileOrigins, setupStatus } from '../src/serve/setup.js';
 
 test('Settings probes installed CLI versions and actual sandbox launch only when requested, behind authentication', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-setup-'));
@@ -55,4 +57,55 @@ test('phone addresses follow the listen address and never offer wildcard or loop
   assert.deepEqual(mobileOrigins('192.168.1.5', 123), ['http://192.168.1.5:123']);
   assert.deepEqual(mobileOrigins('2001:db8::1', 123), ['http://[2001:db8::1]:123']);
   assert.ok(mobileOrigins('0.0.0.0', 123).every(origin => !origin.includes('0.0.0.0') && !origin.includes('127.0.0.1')));
+});
+
+test('a slow CLI version probe stops its descendants while the other versions are returned', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-setup-timeout-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const started = join(home, 'child-started');
+  const late = join(home, 'child-finished');
+  const descendant = `const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(started)}, 'started');
+    setTimeout(() => fs.writeFileSync(${JSON.stringify(late)}, 'finished'), 5700);`;
+  await writeFile(join(home, 'codex'), `#!${process.execPath}
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+    setTimeout(() => console.log('late'), 8000);
+  `, { mode: 0o755 });
+  await writeFile(join(home, 'claude'), '#!/bin/sh\necho 1.2.3\n', { mode: 0o755 });
+  cliEnvironment(home, home);
+  const { backends: [codex, claude] } = await setupStatus();
+  assert.equal(codex!.installed, true);
+  assert.equal(codex!.version, null);
+  assert.match(codex!.detail, /timed out/i);
+  assert.equal(claude!.version, '1.2.3');
+  assert.equal(await readFile(started, 'utf8'), 'started');
+  await delay(1800);
+  await assert.rejects(readFile(late), { code: 'ENOENT' });
+});
+
+test('a timed-out Copilot model probe is shared while running and can be retried', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-model-timeout-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, 'copilot'), `#!${process.execPath}
+const { existsSync, writeFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const stall = !existsSync('started');
+writeFileSync('started', '');
+setTimeout(() => { writeFileSync('expired-on-its-own', ''); process.exit(1); }, 3000).unref();
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'session/new' && stall) return;
+  const result = method === 'session/new' ? { models: { currentModelId: 'fixture' } } : {};
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+`, { mode: 0o755 });
+  cliEnvironment(home, home);
+  const schedule = globalThis.setTimeout;
+  const timer = t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay?: number) => schedule(callback, delay === 15_000 ? 1200 : delay));
+  const first = models('copilot', home);
+  assert.equal(models('copilot', home), first);
+  assert.deepEqual(await first, []);
+  await assert.rejects(readFile(join(home, 'expired-on-its-own')), { code: 'ENOENT' });
+  timer.mock.restore();
+  assert.deepEqual(await models('copilot', home), [{ model: 'fixture', default: true }]);
 });

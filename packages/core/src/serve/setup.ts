@@ -1,12 +1,12 @@
 // Facts requested by Settings: executable discovery, CLI versions, the same working-bubblewrap
 // probe the agent launcher uses, and addresses on the interfaces this server listens on.
-import { execFile } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
-import { promisify } from 'node:util';
+import { executeProcess } from '@argus/runtime';
 import { agentEnv, launcher, notInstalled, sandboxed, unsandboxedReason } from '../agent/sandbox.js';
 import { BACKENDS } from '../types.js';
 
-const run = promisify(execFile);
+const VERSION_TIMEOUT_MS = 5_000;
+const VERSION_OUTPUT_BYTES = 64 * 1024;
 
 export async function setupStatus() {
   const backends = await Promise.all(BACKENDS.map(async backend => {
@@ -14,10 +14,27 @@ export async function setupStatus() {
     if (missing) return { backend, installed: false, version: null, detail: missing };
     const [file, ...args] = launcher(backend);
     try {
-      const { stdout } = await run(file!, [...args, '--version'], { env: agentEnv(backend), maxBuffer: 64 * 1024 });
-      return { backend, installed: true, version: stdout.trim() || null, detail: stdout.trim() ? '' : 'The version command returned no output.' };
+      const output = { stdout: '', stderr: '' };
+      const bytes = { stdout: 0, stderr: 0 };
+      for await (const event of executeProcess({
+        executable: file!, args: [...args, '--version'], cwd: process.cwd(), input: '', env: agentEnv(backend),
+        wallTimeoutMs: VERSION_TIMEOUT_MS, maxLineBytes: VERSION_OUTPUT_BYTES, stopOnLineOverflow: true,
+      })) {
+        if (event.type === 'line') {
+          const { stream, line } = event;
+          bytes[stream] += Buffer.byteLength(line) + 1;
+          if (bytes[stream] > VERSION_OUTPUT_BYTES) throw new Error('The version command exceeded its output limit.');
+          output[stream] += line + '\n';
+        } else if (event.stopKind === 'wall_timeout') {
+          throw new Error(`The version command timed out after ${VERSION_TIMEOUT_MS / 1000} seconds.`);
+        } else if (event.stopKind || event.code !== 0) {
+          throw new Error(event.error || output.stderr.trim() || `The version command ended with ${event.signal ?? `exit ${event.code}`}.`);
+        }
+      }
+      const version = output.stdout.trim();
+      return { backend, installed: true, version: version || null, detail: version ? '' : 'The version command returned no output.' };
     } catch (error) {
-      return { backend, installed: true, version: null, detail: (error as Error).message };
+      return { backend, installed: true, version: null, detail: error instanceof Error ? error.message : String(error) };
     }
   }));
   const sandbox = await sandboxed().then(bubblewrap => ({ bubblewrap, platform: process.platform }),

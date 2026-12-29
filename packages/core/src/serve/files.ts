@@ -5,7 +5,8 @@
 
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, createReadStream, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from 'node:fs';
+import { open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import type { ArtifactInfo, ArtifactKind, DeliverySnapshot } from '@argus/contracts';
@@ -57,7 +58,27 @@ function looksText(file: string): boolean {
 }
 
 /** The file, or the part a `Range: bytes=` header asks for (PDF.js reads by ranges). */
-export function sendFile(request: IncomingMessage, response: ServerResponse, file: string, size: number, headers: Record<string, string>): void {
+export async function sendFile(request: IncomingMessage, response: ServerResponse, file: string, headers: Record<string, string>): Promise<void> {
+  let handle;
+  let stat: Stats;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    stat = await handle.stat();
+  } catch (error) {
+    await handle?.close();
+    if (response.destroyed) return;
+    const { code } = error as NodeJS.ErrnoException;
+    const missing = code === 'ENOENT' || code === 'ENOTDIR';
+    response.writeHead(missing ? 404 : 500, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
+      .end(missing ? 'Not Found' : 'Could not read the file.');
+    return;
+  }
+  if (response.destroyed || !stat.isFile()) {
+    await handle.close();
+    if (!response.destroyed) response.writeHead(404).end();
+    return;
+  }
+  const { size } = stat;
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
   const partial = Boolean(range?.[1] || range?.[2]);
   let [start, end] = [0, size - 1];
@@ -65,16 +86,31 @@ export function sendFile(request: IncomingMessage, response: ServerResponse, fil
     start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     if (range[1] && range[2]) end = Math.min(Number(range[2]), size - 1);
     if (start > end) {
+      await handle.close();
       response.writeHead(416, { 'content-range': `bytes */${size}` }).end();
       return;
     }
   }
-  response.writeHead(partial ? 206 : 200, {
-    ...headers, 'accept-ranges': 'bytes', 'content-length': String(Math.max(0, end - start + 1)),
+  const length = Math.max(0, end - start + 1);
+  const fileHeaders = {
+    ...headers, 'accept-ranges': 'bytes', 'content-length': String(length),
     ...(partial ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+  };
+  const status = partial ? 206 : 200;
+  if (request.method === 'HEAD' || size === 0) {
+    await handle.close();
+    response.writeHead(status, fileHeaders).end();
+    return;
+  }
+  const stream = handle.createReadStream({ start, end });
+  response.once('close', () => stream.destroy());
+  stream.once('error', () => response.destroy());
+  stream.once('end', () => {
+    if (stream.bytesRead === length) response.end();
+    else response.destroy();
   });
-  if (request.method === 'HEAD' || size === 0) response.end();
-  else createReadStream(file, { start, end }).pipe(response);
+  response.writeHead(status, fileHeaders);
+  stream.pipe(response, { end: false });
 }
 
 /** A file under `root` by its path there; null outside it, hidden, or not a file. */
@@ -87,8 +123,8 @@ export function under(root: string, path: string): { file: string; path: string;
   } catch { return null; }
   const inside = relative(root, file);
   if (!inside || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).some(part => part.startsWith('.'))) return null;
-  const stat = statSync(file);
-  return stat.isFile() ? { file, path: inside.split(sep).join('/'), stat } : null;
+  const stat = statSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() ? { file, path: inside.split(sep).join('/'), stat } : null;
 }
 
 /** A file's text; null when it cannot be read, is not UTF-8, or holds a NUL, as binary files do. */
@@ -227,14 +263,14 @@ export function rawHeaders(file: string, download: boolean, path = file): Record
 }
 
 /** The built cockpit: the shell is never cached, the fingerprinted assets always are. */
-export function sendStatic(request: IncomingMessage, response: ServerResponse, web: string, pathname: string): boolean {
+export async function sendStatic(request: IncomingMessage, response: ServerResponse, web: string, pathname: string): Promise<boolean> {
   const found = under(web, pathname === '/' ? 'index.html' : `.${pathname}`);
   if (!found) return false;
   const cache = found.path === 'index.html' ? 'no-store' : found.path.startsWith('assets/') ? 'public, max-age=31536000, immutable' : '';
   // The build keeps a gzipped copy beside each file it shrinks.
   const gzip = /\bgzip\b/i.test(request.headers['accept-encoding'] ?? '') ? under(web, `${found.path}.gz`) : null;
   const sent = gzip ?? found;
-  sendFile(request, response, sent.file, sent.stat.size, {
+  await sendFile(request, response, sent.file, {
     'content-type': typeOf(found.file, found.path)[1], vary: 'Accept-Encoding',
     ...(cache ? { 'cache-control': cache } : {}), ...(gzip ? { 'content-encoding': 'gzip' } : {}),
   });

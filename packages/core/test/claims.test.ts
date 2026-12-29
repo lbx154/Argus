@@ -157,18 +157,147 @@ test('a bounded self-handoff changes sessions and carries the route, files and e
   assert.equal((await run()).receipt?.outcome, 'accepted');
 });
 
+function damagedLedger(t: TestContext, usd: number) {
+  const home = mkdtempSync(join(tmpdir(), 'allowance-'));
+  t.after(() => rmSync(home, { force: true, recursive: true }));
+  const store = new Store(home);
+  const { id } = store.create({ workdir: home, request: '', backend: 'codex', model: null });
+  const project = store.load(id);
+  project.tasks.push({ id: 't1', title: 'Claim', objective: 'Check the claim', from: 'manager', status: 'closed', holder: 'engineer', note: null,
+    claim: { method: 'review', statement: 'x', source: '', artifact: '', request: 'Check the claim', limits: { seconds: 300, usd }, rejected: [] } });
+  store.save(project);
+  const usageFile = join(store.dir(id), 'usage.jsonl');
+  writeFileSync(usageFile, '{"model":"unknown","tokens":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1},"cost_usd":null}\n{\n');
+  const requests: AgentRequest[] = [];
+  const callAgent: CallAgent = async r => {
+    requests.push(r);
+    return { callId: 'test', threadId: 'manager', completed: true, error: null,
+      handoff: { form: r.form, to: 'operator', letters: ['Done.'] }, model: 'test', usage: null, ms: 1 };
+  };
+  return { flow: new Flow(store, callAgent), id, requests, store, usageFile, callAgent };
+}
+
+test('a project with a spending limit holds dispatch until its usage ledger is repaired', async t => {
+  const { flow, id, requests, store, usageFile } = damagedLedger(t, 1);
+  await flow.say(id, 'Check the project');
+  await flow.settled(id);
+  assert.equal(requests.length, 0);
+  assert.equal(store.load(id).status, 'failed');
+  assert.match(store.load(id).error ?? '', /spending limit.*usage ledger.*line 2.*Resume/);
+  rmSync(usageFile);
+  mkdirSync(usageFile);
+  flow.resume(id);
+  await flow.settled(id);
+  assert.equal(requests.length, 0);
+  assert.match(store.load(id).error ?? '', /spending limit.*read the usage ledger.*Resume/);
+  rmSync(usageFile, { recursive: true });
+  writeFileSync(usageFile, '{"cost_usd":0.01}\n');
+  flow.resume(id);
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.deepEqual(requests.map(r => r.role), ['manager']);
+});
+
+test('a time-only project still dispatches with a damaged usage ledger', async t => {
+  const { flow, id, requests } = damagedLedger(t, 0);
+  await flow.say(id, 'Check the project');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.deepEqual(requests.map(r => r.role), ['manager']);
+});
+
+test('a capped project remembers its usage across ledger loss, truncation and restart', async t => {
+  const { flow, id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
+  rmSync(usageFile);
+  await flow.say(id, 'The first request has no ledger yet');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  const paid = '{"cost_usd":0.125}\n{"cost_usd":0}\n{"cost_usd":0.25}\n';
+  writeFileSync(usageFile, paid);
+  await flow.say(id, 'Read the existing receipts');
+  assert.equal((await flow.settled(id)).status, 'idle');
+  assert.equal(requests.length, 2);
+
+  for (const [label, remaining] of [
+    ['empty', ''], ['missing', null], ['fewer receipts', '{"cost_usd":0.125}\n{"cost_usd":0.25}\n'],
+    ['lower spend', '{"cost_usd":0}\n{"cost_usd":0}\n{"cost_usd":0.25}\n'],
+  ] as const) {
+    if (remaining === null) rmSync(usageFile);
+    else writeFileSync(usageFile, remaining);
+    const restarted = new Flow(store, callAgent);
+    const before: number = requests.length;
+    await restarted.say(id, `Check the ${label} ledger`);
+    assert.equal((await restarted.settled(id)).status, 'failed', label);
+    assert.equal(requests.length, before, label);
+    assert.match(store.load(id).error ?? '', /usage ledger has less .* than previously recorded.*Resume/);
+    writeFileSync(usageFile, paid);
+    restarted.resume(id);
+    assert.equal((await restarted.settled(id)).status, 'idle');
+    assert.equal(requests.length, before + 1);
+  }
+});
+
+test('reordering priced receipts preserves a capped project’s saved balance', async t => {
+  const { flow, id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
+  for (const costs of [[.1, .2, .3], [.3, .2, .1]]) {
+    writeFileSync(usageFile, costs.map(cost_usd => JSON.stringify({ cost_usd })).join('\n') + '\n');
+    await flow.say(id, 'Check the reordered ledger');
+    assert.equal((await flow.settled(id)).status, 'idle');
+  }
+  const restarted = new Flow(store, callAgent);
+  await restarted.say(id, 'Check again after restart');
+  assert.equal((await restarted.settled(id)).status, 'idle');
+  assert.equal(requests.length, 3);
+});
+
+for (const marker of [{}, null, { receipts: '3', spentNanoUsd: '600000000' }, { receipts: 1.5, spentNanoUsd: 600_000_000 },
+  { receipts: -1, spentNanoUsd: 600_000_000 }, { receipts: 3, spentNanoUsd: -1 }, { receipts: 3, spentNanoUsd: Infinity },
+  { receipts: 3, spent: .6 }]) {
+  test(`a capped project holds with a missing ledger and invalid watermark ${JSON.stringify(marker)}`, async t => {
+    const { id, requests, store, usageFile, callAgent } = damagedLedger(t, 1);
+    const paid = [0.1, 0.2, 0.3].map(cost_usd => JSON.stringify({ cost_usd })).join('\n') + '\n';
+    writeFileSync(usageFile, paid);
+    const first = new Flow(store, callAgent);
+    await first.say(id, 'Observe the receipts');
+    assert.equal((await first.settled(id)).status, 'idle');
+    const saved = store.load(id);
+    const watermark = saved.usageHighWater;
+    assert.ok(watermark);
+    Object.assign(saved, { usageHighWater: marker });
+    store.save(saved);
+    rmSync(usageFile);
+
+    const restarted = new Flow(store, callAgent);
+    await restarted.say(id, 'Check with damaged storage');
+    assert.equal((await restarted.settled(id)).status, 'failed');
+    assert.match(store.load(id).error ?? '', /invalid saved usage high-water record.*Resume/);
+    assert.equal(requests.length, 1);
+
+    // Restore the last verified watermark, preserving the pending work in the current snapshot.
+    store.save({ ...store.load(id), usageHighWater: watermark });
+    const repaired = new Flow(store, callAgent);
+    repaired.resume(id);
+    assert.equal((await repaired.settled(id)).status, 'failed');
+    assert.match(store.load(id).error ?? '', /fewer receipts than previously recorded/);
+    assert.equal(requests.length, 1);
+
+    writeFileSync(usageFile, paid);
+    repaired.resume(id);
+    assert.equal((await repaired.settled(id)).status, 'idle');
+    assert.equal(requests.length, 2);
+  });
+}
+
 test('planning estimates use cached input once, include earlier calls and keep unknown prices unknown', () => {
   const counts = { input_tokens: 100000, cached_input_tokens: 90000, output_tokens: 1000 };
   assert.equal(estimate('gpt-6.2-sol', counts), .043);
   assert.equal(estimate('no-known-price', counts), null);
-  const a = allowance({ seconds: 0, usd: .1 }, new Date().toISOString(), '')!;
-  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.06/);
-  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.01/);
+  const a = allowance({ seconds: 0, usd: .1 }, new Date().toISOString(), .01)!;
+  assert.match(a.initial, /USD 0.09/);
+  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.05/);
+  assert.match(a.update('gpt-6.2-sol', counts)!, /USD 0.00/);
   assert.equal(a.update('unknown', counts), undefined);
 });
 
 test('the pack can distinguish a strategy checkpoint from the last chance to deliver', () => {
-  const a = allowance({ seconds: 0, usd: 1 }, new Date().toISOString(), '', { checkpoint: 'Change routes.', finish: 'Save now.' })!;
+  const a = allowance({ seconds: 0, usd: 1 }, new Date().toISOString(), 0, { checkpoint: 'Change routes.', finish: 'Save now.' })!;
   const counts = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 40000 };
   assert.match(a.update('gpt-6.2-sol', counts)!, /Change routes/);
   assert.equal(a.update('gpt-6.2-sol', { ...counts, output_tokens: 1 }), undefined);

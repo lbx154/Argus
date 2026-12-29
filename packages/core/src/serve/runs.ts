@@ -6,6 +6,7 @@
 import type { UploadedAttachment } from '@argus/contracts';
 import { Flow } from '../flow.js';
 import { UNSANDBOXED_WARNING, unsandboxedReason } from '../agent/sandbox.js';
+import { projectSpending } from '../allowance.js';
 import { closeLetterbox } from '../letters.js';
 import { usageHeld, type FlowEvent, type Project, type Question, type Store } from '../store.js';
 import type { AgentRequest, AgentResult, CallAgent } from '../types.js';
@@ -61,10 +62,27 @@ export class Runs {
   }
 
   private async runStandalone(id: string, purpose: 'rewrite' | 'probe', request: AgentRequest): Promise<AgentResult> {
-    const project = this.store.load(id);
-    if (usageHeld(project)) throw new Error(project.error ?? 'Check the failed usage write before resuming.');
+    const blocked = () => {
+      const project = this.store.load(id);
+      if (usageHeld(project)) return project.error ?? 'Check the usage ledger before resuming.';
+      const spending = projectSpending(project, request.usageFile);
+      if ('spent' in spending) {
+        const { highWater } = spending;
+        if (highWater) this.edit(id, current => { current.usageHighWater = highWater; });
+        return;
+      }
+      this.cancelReview(id);
+      this.edit(id, current => {
+        (current.failures ??= []).push({ role: 'manager', task: null, error: spending.error, usageReadFailed: true });
+        current.error = spending.error;
+        if (current.status !== 'stopped') current.status = 'failed';
+      });
+      return spending.error;
+    };
+    let blockedBy = blocked();
+    if (blockedBy) throw new Error(blockedBy);
     const result = await this.callAgent({ ...request, ...unsandboxedReason && { instructions: UNSANDBOXED_WARNING },
-      canRetry: () => !this.closing && !usageHeld(this.store.load(id)) });
+      canRetry: () => !this.closing && !(blockedBy = blocked()) });
     if (result.usageWriteFailed) {
       const { callId, threadId, model, usage, ms } = result;
       const error = result.error ?? 'Could not record usage. Check storage before resuming.';
@@ -77,6 +95,8 @@ export class Runs {
       this.store.append(id, { type: 'usage.failed', purpose, callId, threadId, error, model, usage, ms });
       throw new Error(error);
     }
+    if (blockedBy) throw new Error(blockedBy);
+    if (result.usage) blocked();
     return result;
   }
 

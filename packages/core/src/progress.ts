@@ -3,10 +3,10 @@
 // by each event after, and written by nothing else.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FlowEvent, Project, Store } from './store.js';
+import { writeAtomically, type FlowEvent, type Project, type Store } from './store.js';
 import { isCheckout } from './worktrees.js';
 
 type Dated = FlowEvent & { ts: string };
@@ -16,6 +16,7 @@ interface Board {
   opened: Map<string, string>;
   started: Map<string, string>;
   closed: Map<string, string>;
+  worktreeWarnings: Map<string, string>;
   cost: Map<string, number>;
   /** Each role's (on each task) last letter: when, and its first line. */
   said: Map<string, { at: string; to: string[]; text: string }>;
@@ -56,7 +57,10 @@ function take(board: Board, event: Dated): void {
     if (event.task) board.cost.set(event.task, (board.cost.get(event.task) ?? 0) + cost);
   }
   else if (event.type === 'task.added') board.opened.set(event.task.id, event.ts);
-  else if (event.type === 'task.closed') board.closed.set(event.task, event.ts);
+  else if (event.type === 'task.closed') {
+    board.closed.set(event.task, event.ts);
+    if (event.worktreeWarning) board.worktreeWarnings.set(event.task, event.worktreeWarning);
+  }
   else if (event.type === 'handoff') board.said.set(who, { at: event.ts, to: [event.to], text: line(event.letter) });
   else if (event.type === 'letter') board.said.set(who, { at: event.ts, to: [...event.to, ...event.cc], text: line(event.text) });
 }
@@ -67,8 +71,9 @@ const hours = (from: string, to: string, words: typeof WORDS[keyof typeof WORDS]
 };
 
 /** The worktrees of closed tasks that are still on the disk: their tasks can no longer delete them. */
-const leftBy = (project: Project): { id: string; dir: string }[] => project.tasks.flatMap(task =>
-  task.status !== 'open' && typeof task.place === 'object' && existsSync(task.place.dir) ? [{ id: task.id, dir: task.place.dir }] : []);
+const leftBy = (project: Project) => project.tasks.flatMap(task =>
+  task.status !== 'open' && typeof task.place === 'object' && existsSync(task.place.dir)
+    ? [{ id: task.id, dir: task.place.dir, warning: task.worktreeWarning }] : []);
 
 /** What a folder holds on the disk, in bytes, read without holding up the work; what cannot be read counts nothing. */
 async function sizeOf(dir: string): Promise<number> {
@@ -127,6 +132,10 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     '| --- | --- | --- | --- | --- | --- |',
     ...[...open, ...closed].map(row),
     ...left.length ? ['', `## ${words.left}`, '', words.leftWhy, '', ...left.map(({ id, dir }) => `- ${id}: ${sizes.has(dir) ? `${size(sizes.get(dir)!)}, ` : ''}${dir}`),
+      ...left.flatMap(({ id, warning }) => {
+        const notice = warning ?? board.worktreeWarnings.get(id);
+        return notice ? ['', notice] : [];
+      }),
       ...left.length > 1 && left.every(({ dir }) => sizes.has(dir)) ? ['', `${words.total}: ${size(left.reduce((sum, { dir }) => sum + sizes.get(dir)!, 0))}`] : []] : [],
     '',
     `## ${words.said}`,
@@ -145,6 +154,19 @@ export class Progress {
 
   constructor(private readonly store: Store) {}
 
+  /** Rebuild an empty page or one out of date with the snapshot and journal. */
+  restore(project: Project): void {
+    const dir = this.store.dir(project.id);
+    const page = join(dir, 'PROGRESS.md');
+    const modified = (file: string) => statSync(file, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+    const written = statSync(page, { bigint: true, throwIfNoEntry: false });
+    const events = modified(join(dir, 'events.jsonl'));
+    if (written === undefined && events === undefined && !project.tasks.some(task => task.worktreeWarning)) return;
+    const saved = modified(join(dir, 'project.json'));
+    if (written && written.size > 0n && written.mtimeNs > (saved ?? 0n) && written.mtimeNs > (events ?? 0n)) return;
+    writeAtomically(page, render(project, this.read(project), new Date().toISOString(), this.sizes));
+  }
+
   /** Takes an event just recorded and rewrites the project's PROGRESS.md. */
   note(project: Project, event: FlowEvent): void {
     const now = new Date().toISOString();
@@ -153,7 +175,7 @@ export class Progress {
     if (board) take(board, { ts: now, ...event } as Dated);
     else this.boards.set(project.id, board = this.read(project));
     if (event.type === 'call.start' && !firstStart) return;
-    const write = (): void => writeFileSync(join(this.store.dir(project.id), 'PROGRESS.md'), render(project, board, new Date().toISOString(), this.sizes));
+    const write = (): void => writeAtomically(join(this.store.dir(project.id), 'PROGRESS.md'), render(project, board, new Date().toISOString(), this.sizes));
     write();
     // A worktree's size is read beside the work, and the page written again once it is known.
     for (const { dir } of leftBy(project)) {
@@ -173,7 +195,7 @@ export class Progress {
 
   /** The record so far, this event included; a step changes nothing here, and a line cut short is skipped. */
   private read({ id, request }: Project): Board {
-    const board: Board = { spent: 0, opened: new Map(), started: new Map(), closed: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
+    const board: Board = { spent: 0, opened: new Map(), started: new Map(), closed: new Map(), worktreeWarnings: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
     let text = '';
     try { text = readFileSync(join(this.store.dir(id), 'events.jsonl'), 'utf8'); } catch { return board; }
     for (const entry of text.split('\n')) {

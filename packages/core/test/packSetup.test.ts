@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { forgetFailures, packEnv, packSetups, prepare } from '../src/packSetup.js';
 
@@ -17,7 +17,7 @@ test('an installed pack is set up once for its version, and its env reaches the 
   const home = mkdtempSync(join(tmpdir(), 'argus-pack-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, 'skills'), { recursive: true });
-  pack(home, 'skill-packs', 'prover', 'setup/install', '#!/bin/sh\necho run >> "$ARGUS_PACK_HOME/runs"\nmkdir -p "$ARGUS_PACK_HOME/bin"\nprintf \'PATH=${ARGUS_PACK_HOME}/bin:${PATH}\\nPROVER_ROOT=${WORKSPACE}/.prover\\n# a comment\\n\' > "$ARGUS_PACK_HOME/env"\n');
+  pack(home, 'skill-packs', 'prover', 'setup/install', `#!/bin/sh\necho run >> "$ARGUS_PACK_HOME/runs"\nmkdir -p "$ARGUS_PACK_HOME/bin"\nprintf 'PATH=\${ARGUS_PACK_HOME}/bin${delimiter}\${PATH}\\nPROVER_ROOT=\${WORKSPACE}/.prover\\n# a comment\\n' > "$ARGUS_PACK_HOME/env"\n`);
   // The team's own skill never has its setup run: only what the operator installed does.
   pack(home, 'skills', 'sneaky', 'setup/install', '#!/bin/sh\ntouch "$ARGUS_PACK_HOME/ran"\n');
   assert.deepEqual(packSetups(home).map(({ name, state }) => [name, state]), [['prover', 'pending']]);
@@ -26,7 +26,39 @@ test('an installed pack is set up once for its version, and its env reaches the 
   assert.equal(ready!.state, 'ready');
   assert.equal(readFileSync(join(ready!.home, 'runs'), 'utf8'), 'run\n');
   assert.match(ready!.home, /pack-homes[\\/]prover[\\/]1\.2$/);
-  assert.deepEqual(packEnv([ready!], '/work/repo', { PATH: '/usr/bin' }), { PATH: `${ready!.home}/bin:/usr/bin`, PROVER_ROOT: '/work/repo/.prover' });
+  assert.deepEqual(packEnv([ready!], '/work/repo', { PATH: '/usr/bin' }), { PATH: `/usr/bin${delimiter}${realpathSync.native(join(ready!.home, 'bin'))}`, PROVER_ROOT: '/work/repo/.prover' });
+});
+
+test('pack environment keeps data variables and excludes loader settings and paths outside the pack', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-pack-env-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  pack(home, 'skill-packs', 'lean', 'setup/install', '#!/bin/sh\nexit 0\n');
+  const [ready] = await prepare(home);
+  const restricted = ['LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'NODE_OPTIONS', 'PYTHONPATH',
+    'PYTHONSTARTUP', 'BASH_ENV', 'ENV', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH', 'GIT_DIR', 'Path'];
+  writeFileSync(join(ready!.home, 'env'), [
+    ...restricted.map(key => `${key}=ignored`),
+    `PATH=outside${delimiter}\${ARGUS_PACK_HOME}/../outside`,
+    'LEAN_PATH=${ARGUS_PACK_HOME}/lib',
+  ].join('\n'));
+  assert.deepEqual(packEnv([ready!], '/work', { PATH: '/usr/bin' }), { LEAN_PATH: `${ready!.home}/lib` });
+});
+
+test('pack PATH uses internal directory link targets and excludes external ones', t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-pack-links-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'pack');
+  const internal = join(root, 'bin');
+  const external = join(home, 'outside');
+  mkdirSync(internal, { recursive: true });
+  mkdirSync(external);
+  symlinkSync(internal, join(root, 'bin-link'), 'junction');
+  symlinkSync(external, join(root, 'outside-link'), 'junction');
+  writeFileSync(join(root, 'env'), `PATH=\${ARGUS_PACK_HOME}/bin-link${delimiter}\${ARGUS_PACK_HOME}/outside-link\nDATA=keep\n`);
+  const ready = { name: 'fixture', version: '1', state: 'ready' as const, home: root, script: 'unused', log: 'unused' };
+  assert.deepEqual(packEnv([ready], '/work', { PATH: '/host/bin' }), {
+    PATH: `/host/bin${delimiter}${realpathSync.native(internal)}`, DATA: 'keep',
+  });
 });
 
 test('a failed setup is not run again by the same process, and is tried again by the next', async t => {

@@ -15,7 +15,7 @@ import { copilot } from '../src/agent/copilot.js';
 import { pi } from '../src/agent/pi.js';
 import { agentEnv, checkSandbox, confine, launcher, privatePath, sandboxed } from '../src/agent/sandbox.js';
 import { cliEnvironment } from './helpers/cliEnvironment.js';
-import { writing } from '../src/agent/steps.js';
+import { used, writing } from '../src/agent/steps.js';
 import { BACKENDS, callAgent, Flow, Store, type Access, type AgentRequest, type AgentResult, type Backend, type Step } from '../src/index.js';
 import { readEvents, snapshot } from '../src/serve/views.js';
 
@@ -273,8 +273,8 @@ for (const backend of BACKENDS) {
     const { env, ...report } = reported[backend];
     assert.deepEqual(seen(backend).env, env);
     assert.deepEqual({ model: result.model, usage: result.usage }, report);
-    // Copilot's tool telemetry gives the session's context, which a project's fresh-session limit is held to.
-    if (backend === 'copilot') assert.equal(result.context, 42000);
+    // The session's context can differ from the turn's billed input.
+    if (backend !== 'claude') assert.equal(result.context, { codex: 1000, copilot: 42000, pi: 370 }[backend]);
     const line = readFileSync(usageFile, 'utf8').trim().split('\n').map(row => JSON.parse(row)).find(row => row.callId === result.callId);
     const { cost_usd, ...tokens } = result.usage!;
     assert.deepEqual({ ...line, ts: 0 }, { ts: 0, callId: result.callId, role: 'engineer', backend, model: result.model, ms: result.ms, tokens, cost_usd });
@@ -349,6 +349,12 @@ for (const backend of BACKENDS) {
   });
 }
 
+test('codex: context measures the last request even if it reads less than the first', async () => {
+  const result = await call('codex', { output: handoff, requestInputs: [1200, 800] });
+  assert.equal(result.usage?.input_tokens, 2000);
+  assert.equal(result.context, 800);
+});
+
 test('copilot and pi: a role that only reads may run a check under bubblewrap, and only there', () => {
   const calls = join(root, 'argus', 'calls');
   mkdirSync(calls, { recursive: true });
@@ -420,6 +426,31 @@ test('a torn usage line cannot swallow the next priced call', async () => {
   assert.equal(lines[0], torn);
   assert.equal(JSON.parse(lines[1]!).callId, result.callId);
   assert.equal(JSON.parse(lines[1]!).cost_usd, 0.05);
+});
+
+test('copilot: a raw apply_patch request reports each file touched by the patch', async () => {
+  const rawPatch = [
+    '*** Begin Patch', '*** Update File: src/parser.js', '*** Move to: src/parse.js', '@@', '-before', '+after',
+    '*** Add File: notes and examples.md', '+*** Delete File: this is body text',
+    '*** Delete File: old.js', '*** Update File: src/parse.js', '@@', '-before', '+after', '*** End Patch',
+  ].join('\r\n');
+  const edits: string[] = [];
+  const result = await call('copilot', { output: handoff, rawPatch }, { onStep: step => {
+    if (step.kind === 'edit') edits.push(step.text);
+  } });
+  assert.equal(result.completed, true);
+  assert.deepEqual(edits, ['parser.js', 'src/parser.js', 'src/parse.js', 'notes and examples.md', 'old.js']);
+});
+
+test('raw apply_patch telemetry requires a complete frame and a move immediately after its update', () => {
+  assert.deepEqual(used('apply_patch', '*** Delete File: unframed.txt'), []);
+  assert.deepEqual(used('apply_patch', '*** Begin Patch\n*** Delete File: unfinished.txt'), []);
+  const patch = [
+    '*** Delete File: before.txt', '*** Begin Patch', '*** Add File: new.txt', '*** Move to: orphan.txt', '+new',
+    '*** Update File: a.txt', '*** Move to: b.txt', '@@', '+*** Delete File: body.txt', '*** Move to: late.txt',
+    '*** Delete File: old.txt', '*** End Patch', '*** Delete File: after.txt',
+  ].join('\r\n');
+  assert.deepEqual(used('apply_patch', patch), ['new.txt', 'a.txt', 'b.txt', 'old.txt'].map(text => ({ kind: 'edit', text })));
 });
 
 test('copilot: delivering a letter waits for an ongoing patch to finish writing', { timeout: 30_000 }, async t => {

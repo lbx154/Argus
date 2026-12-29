@@ -4,15 +4,16 @@ import {
 } from '@argus/contracts';
 import { addCost, exactCount, nonnegativeFloat, UsageAccountingError } from './accountingNumbers.js';
 
-/** Keep Python's exact-then-prefix lookup order; never invent an unknown price. */
+/** Keep Python's exact-then-longest-prefix lookup order; never invent an unknown price. */
 export function modelPriceFor(model: string): ModelPrice | null {
   let normalized = model.trim().toLowerCase();
   if (normalized.startsWith('openai/')) normalized = normalized.slice('openai/'.length);
   if (Object.hasOwn(MODEL_PRICES_USD_PER_MTOK, normalized)) return MODEL_PRICES_USD_PER_MTOK[normalized]!;
-  for (const [name, price] of Object.entries(MODEL_PRICES_USD_PER_MTOK)) {
-    if (normalized.startsWith(`${name}-`)) return price;
+  let match = '';
+  for (const name of Object.keys(MODEL_PRICES_USD_PER_MTOK)) {
+    if (name.length > match.length && normalized.startsWith(`${name}-`)) match = name;
   }
-  return null;
+  return match ? MODEL_PRICES_USD_PER_MTOK[match]! : null;
 }
 
 export interface TokenCounts {

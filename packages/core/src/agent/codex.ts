@@ -79,8 +79,9 @@ export const codex: StartBackend = (request, { confined, schema }) => {
         const of = isJsonObject(params.turn) ? params.turn.id : params.turnId;
         if (own && turnId !== null && of !== undefined && of !== turnId) return false;
         const item = isJsonObject(params.item) ? params.item : {};
-        if (method === 'item/started' && item.type === 'commandExecution') onStep(used(item.type, item));
-        else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
+        if (method === 'item/started' && item.type === 'commandExecution') {
+          for (const step of used(item.type, item)) onStep(step);
+        } else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
           for (const { path } of item.changes.filter(isJsonObject)) onStep(typeof path === 'string' ? { kind: 'edit', text: path } : null);
         } else if (!own) return false;
         else if (method === 'thread/tokenUsage/updated' && now.onUsage && isJsonObject(params.tokenUsage)) {
@@ -137,9 +138,10 @@ export const codex: StartBackend = (request, { confined, schema }) => {
       const finished = await ended;
       running = null;
       const sessions = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
-      const counted = codexUsage(confined ? privatePath(sessions, request.cwd) : sessions, thread!, started);
+      const counted = codexUsage(confined ? privatePath(sessions, request.cwd) : sessions, thread!, started, turnId);
       return {
         threadId: thread, completed: finished && status === 'completed', output: form(text), model: counted.model ?? model ?? request.model ?? null, usage: counted.usage,
+        ...counted.context !== undefined ? { context: counted.context } : {},
         error: !finished ? cli.why() : status === 'completed' ? null : error ?? `Codex reported the turn ${status}.`,
       };
     },
@@ -184,12 +186,13 @@ function sessionFiles(sessions: string, thread: string): string[] {
   });
 }
 
-/** Every model request codex recorded for `thread` from `since` (epoch ms) on, its subagents'
- * included: turn.completed counts the thread's whole life and leaves the subagents out. */
-function codexUsage(sessions: string, thread: string, since: number): { usage: Usage | null; model: string | null } {
+/** Usage includes subagents' requests from `since` (epoch ms). Context comes from the last response
+ * recorded for this turn on the main thread. Token-usage notifications can repeat the last count. */
+function codexUsage(sessions: string, thread: string, since: number, turnId: unknown): { usage: Usage | null; model: string | null; context: number | undefined } {
   const usage: Usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 };
   let requests = 0;
   let model: string | null = null;
+  let context: number | undefined;
   const threads = [thread];
   for (const current of threads) { // grows by the subagents each file names
     for (const file of sessionFiles(sessions, current)) {
@@ -211,6 +214,7 @@ function codexUsage(sessions: string, thread: string, since: number): { usage: U
             input_tokens: count(row.input_tokens), cached_input_tokens: count(row.cached_input_tokens),
             cache_write_tokens: count(row.cache_write_input_tokens), output_tokens: count(row.output_tokens),
           };
+          if (current === thread && payload.root_turn_id === turnId && counts.input_tokens > 0) context = counts.input_tokens;
           requests += 1;
           usage.input_tokens += counts.input_tokens;
           usage.cached_input_tokens += counts.cached_input_tokens;
@@ -225,5 +229,5 @@ function codexUsage(sessions: string, thread: string, since: number): { usage: U
       }
     }
   }
-  return { usage: requests ? usage : null, model };
+  return { usage: requests ? usage : null, model, context };
 }

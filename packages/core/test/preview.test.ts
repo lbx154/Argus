@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { truncateSync } from 'node:fs';
+import { copyFile, mkdtemp, open, readFile, rm, stat, symlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,8 @@ import test from 'node:test';
 import { Store } from '../src/store.js';
 import { launcher } from '../src/agent/sandbox.js';
 import { hostPort, serve } from '../src/serve/index.js';
+import { sendFile } from '../src/serve/files.js';
+import { preview } from '../src/serve/preview.js';
 
 async function setup(t: test.TestContext, options: { host?: string; previewUrl?: string; token?: string } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'argus-preview-host-'));
@@ -90,6 +93,81 @@ test('--preview-url preserves a template hostname on real reading requests; Orig
   for (const host of ['localhost', '127.0.0.1', 'cockpit.argusbot.cn']) assert.equal((await request(host, '/api/meta')).status, 200);
 });
 
+test('the preview hostname matcher accepts mixed-case DNS names', async t => {
+  const { store } = await setup(t);
+  const sites = preview(store, () => assert.fail('no project requested'), () => assert.fail('no file requested'),
+    '127.0.0.1', 'https://P-*.Example.COM');
+  t.after(() => sites.close());
+  assert.equal(sites.isHost('P-AbC.eXample.COM.'), true);
+  assert.equal(sites.isHost('P-AbC.eXample.COM.invalid'), false);
+});
+
+test('a file removed after its metadata was read returns 404 and the next file can still be sent', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-file-stream-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'result.txt');
+  await writeFile(file, 'result');
+  assert.equal((await stat(file)).size, 6);
+  await rm(file);
+  const server = createServer((request, response) => sendFile(request, response, file, { 'content-type': 'text/plain' }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = `http://127.0.0.1:${address.port}/`;
+  const missing = await fetch(url, { signal: AbortSignal.timeout(2000) });
+  assert.equal(missing.status, 404);
+  await missing.text();
+  await writeFile(file, 'result');
+  const found = await fetch(url, { headers: { range: 'bytes=1-3' }, signal: AbortSignal.timeout(2000) });
+  assert.equal(found.status, 206);
+  assert.equal(await found.text(), 'esu');
+});
+
+for (const status of [200, 206]) test(`a ${status} download uses the opened size and aborts a short read`, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-file-size-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'result.txt');
+  await writeFile(file, 'abcdef');
+  assert.equal((await stat(file)).size, 6);
+  const reference = await open(file);
+  const prototype = Object.getPrototypeOf(reference) as Pick<FileHandle, 'createReadStream'>;
+  await reference.close();
+  const original = prototype.createReadStream;
+  let shrinkOnRead = false;
+  t.mock.method(prototype, 'createReadStream', function (this: FileHandle, options: Parameters<FileHandle['createReadStream']>[0]) {
+    if (shrinkOnRead) truncateSync(file, 3);
+    return original.call(this, options);
+  });
+
+  const server = createServer((request, response) => sendFile(request, response, file, { 'content-type': 'text/plain' }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const get = () => fetch(`http://127.0.0.1:${address.port}/`, {
+    ...status === 206 ? { headers: { range: 'bytes=1-5' } } : {}, signal: AbortSignal.timeout(2000),
+  });
+
+  await writeFile(file, 'abcd');
+  const found = await get();
+  assert.equal(found.status, status);
+  assert.equal(found.headers.get('content-length'), status === 206 ? '3' : '4');
+  if (status === 206) assert.equal(found.headers.get('content-range'), 'bytes 1-3/4');
+  assert.equal(await found.text(), status === 206 ? 'bcd' : 'abcd');
+
+  await writeFile(file, 'abcdef');
+  shrinkOnRead = true;
+  await assert.rejects(async () => {
+    const short = await get();
+    assert.equal(short.status, status);
+    assert.equal(short.headers.get('content-length'), status === 206 ? '5' : '6');
+    await short.text();
+  }, { name: 'TypeError' });
+});
+
 // The live audit of 2026-10-31: each deploy or restart of a hosted cockpit broke every preview open or shared.
 test('a preview link outlives its server: after a restart the same project and delivery keep their key', async t => {
   const previewUrl = 'https://js-trial1-*.argusbot.cn';
@@ -166,22 +244,43 @@ test('the package smoke test refuses to start when its fake backend is missing',
   await assert.rejects(stat(join(home, 'projects')), { code: 'ENOENT' });
 });
 
-test('stopping the CLI at its first ready message releases the state root', { skip: process.platform === 'win32' }, async t => {
-  const home = await mkdtemp(join(tmpdir(), 'argus-ready-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+function stopAtReady(env: NodeJS.ProcessEnv) {
   // Deliver the signal at the write itself so the result is independent of parent scheduling.
   const stop = `const write = process.stdout.write.bind(process.stdout);
     process.stdout.write = (chunk, ...args) => {
       if (String(chunk).startsWith('Argus is at ')) process.kill(process.pid, 'SIGTERM');
       return write(chunk, ...args);
     };`;
-  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stop),
+  return spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stop),
     'packages/core/dist/argus.mjs', '--port', '0'], {
-    env: { ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'ready-test' }, timeout: 20_000, encoding: 'utf8',
+    env, timeout: 20_000, encoding: 'utf8',
   });
+}
+
+test('stopping the CLI at its first ready message releases the state root', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-ready-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const run = stopAtReady({ ...await previewEnvironment(home), ARGUS_WEB_TOKEN: 'ready-test' });
   assert.equal(run.status, 0, run.stderr || String(run.signal));
   assert.match(run.stdout, /Argus is at/);
   await assert.rejects(stat(join(home, 'owner.json')), { code: 'ENOENT' });
+});
+
+test('the CLI replaces empty and whitespace-only saved tokens and keeps the new token across restarts', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-web-token-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = await previewEnvironment(home);
+  const file = join(home, 'web-token');
+  for (const empty of ['', ' \t\n']) {
+    await writeFile(file, empty);
+    const run = stopAtReady(env);
+    assert.equal(run.status, 0, run.stderr || String(run.signal));
+    const token = await readFile(file, 'utf8');
+    assert.match(token, /^[a-f0-9]{32}$/);
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    assert.ok(run.stdout.includes(`/?token=${token}\n`));
+    assert.ok(stopAtReady(env).stdout.includes(`/?token=${token}\n`));
+  }
 });
 
 test('the CLI accepts --preview-url and rejects that origin at the cockpit API, without a backend installed', { timeout: 15_000 }, async t => {
