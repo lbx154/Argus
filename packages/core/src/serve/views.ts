@@ -709,7 +709,8 @@ function foldMap(reading: MapReading, event: Recorded, line: number): void {
   }
   else if (event.type === 'task.closed') {
     closed.set(event.task, ts);
-    if (event.unestablished) action(event.task, 'argus', 'Not established. ' + event.unestablished);
+    const notices = [event.unestablished ? 'Not established. ' + event.unestablished : '', event.worktreeWarning].filter(Boolean);
+    if (notices.length) action(event.task, 'argus', notices.join('\n\n'));
   }
   else if (event.type === 'step' && event.task && event.kind === 'message') action(event.task, event.role, event.text);
   else if (event.type === 'handoff') {

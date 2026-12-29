@@ -1621,6 +1621,7 @@ test('a task that begins while another works in a git workspace works in a workt
   assert.ok(made);
   assert.deepEqual(project.tasks.map(task => typeof task.place === 'object' ? task.id : task.place), ['workspace', 't2']);
   assert.ok(events().some(event => event.type === 'task.worktree' && event.task === 't2' && event.kept));
+  assert.ok(!events().some(event => event.type === 'task.closed' && 'worktreeWarning' in event));
   assert.ok(existsSync(join(home, '.argus-worktrees', 't2')));
   // Its task is closed and cannot delete it now: PROGRESS.md says it is there and how much it holds,
   // for the Manager, who keeps the disk in view, to have it cleared.
@@ -1632,6 +1633,97 @@ test('a task that begins while another works in a git workspace works in a workt
   spawnSync('git', ['worktree', 'remove', '--force', join(home, '.argus-worktrees', 't2')], { cwd: home });
   (flow as unknown as { record(project: Project, event: FlowEvent): void }).record(project, { type: 'status', status: 'idle' });
   assert.doesNotMatch(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), /Worktrees closed tasks left/);
+});
+
+for (const withdraw of [false, true]) test(`undelivered work is kept and reported when a worktree task is ${withdraw ? 'withdrawn' : 'closed'}`, async t => {
+  let releaseFirst = (): void => {};
+  let releaseSecond = (): void => {};
+  const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  let stoppedPendingBeforeDrain = false;
+  const { home, store, flow, id, requests, events, callAgent } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['Parse the first file', 'Parse the second file', ...withdraw ? ['Check the second file'] : []],
+      ...withdraw ? { tasks: [{ task: '', after: [] }, { task: '', after: [] }, { task: '', after: ['t2'] }] } : {} },
+    { role: 'engineer', waits: first, to: 'planner', letter: 'Parsed the first file.' },
+    { role: 'engineer', waits: second, ...withdraw ? { cut: true } : { to: 'planner', letter: 'Parsed the second file.' } },
+    noted, noted,
+    withdraw ? { role: 'planner', to: 'engineer', letters: ['Stop t2.', 'Stop t3.'],
+      tasks: [{ task: 't2', after: [], withdraw: true }, { task: 't3', after: [], withdraw: true }] }
+      : { role: 'planner', to: 'planner', letter: 'Waiting for the first file.' },
+    { role: 'planner', to: 'planner', letter: '' },
+  ]);
+  checkout(home);
+  const worktree = join(home, '.argus-worktrees', 't2');
+  let closed: Project | undefined;
+  const append = store.append.bind(store);
+  t.mock.method(store, 'append', (key: string, event: FlowEvent) => {
+    append(key, event);
+    if (event.type === 'task.closed' && event.task === 't2') closed = store.load(id);
+  });
+  await flow.say(id, 'Parse both files');
+  while (!requests.some(request => request.cwd === worktree)) await new Promise(resolve => setImmediate(resolve));
+  if (withdraw) {
+    const active = requests.find(request => request.cwd === worktree);
+    assert.ok(active?.signal);
+    let registered = true;
+    let stoppedPending = false;
+    active.signal.addEventListener('abort', () => {
+      registered = false;
+      setImmediate(() => {
+        stoppedPendingBeforeDrain = stoppedPending;
+        writeFileSync(join(worktree, 'second.txt'), 'unsaved in the workspace\n');
+        releaseSecond();
+      });
+    }, { once: true });
+    // Aborting a live call takes it out of the session registry before its process stops.
+    callAgent.close = async prefix => {
+      if (prefix.endsWith('/t3.')) stoppedPending = true;
+      if (prefix.endsWith('/t2.') && registered) await second;
+    };
+    releaseFirst();
+  } else {
+    writeFileSync(join(worktree, 'second.txt'), 'committed in the worktree\n');
+    const git = (...args: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: worktree }).status, 0);
+    git('add', 'second.txt');
+    git('commit', '-qm', 'second');
+    const closing = gate();
+    const drained = gate();
+    t.after(drained.open);
+    t.after(releaseFirst);
+    callAgent.close = async prefix => {
+      if (!prefix.endsWith('/t2.')) return;
+      closing.open();
+      await drained.shut;
+    };
+    releaseSecond();
+    await closing.shut;
+    // Another turn can save the project while this task's CLI is still stopping.
+    flow.edit(id, project => { project.name = 'Parse both files'; });
+    const whileStopping = store.load(id).tasks.find(task => task.id === 't2')?.status;
+    drained.open();
+    while (!events().some(event => event.type === 'task.closed' && event.task === 't2')) await new Promise(resolve => setImmediate(resolve));
+    releaseFirst();
+    await flow.settled(id);
+    assert.equal(whileStopping, 'open');
+    assert.ok(closed?.inbox.some(letter => letter.includes('Parsed the second file.')));
+    assert.ok(closed?.forManager?.some(letter => typeof letter !== 'string' && letter.text.includes('Parsed the second file.')));
+  }
+  const project = await flow.settled(id);
+  assert.equal(project.status, 'idle');
+  if (withdraw) {
+    assert.equal(stoppedPendingBeforeDrain, true);
+    assert.equal(project.tasks.find(task => task.id === 't3')?.place, undefined);
+  }
+  assert.ok(existsSync(join(worktree, 'second.txt')));
+  assert.ok(!existsSync(join(home, 'second.txt')));
+  const reason = withdraw ? /uncommitted changes/ : /commits outside the workspace history/;
+  const receipt = events().find(event => event.type === 'task.closed' && event.task === 't2');
+  assert.match(receipt && 'worktreeWarning' in receipt ? String(receipt.worktreeWarning) : '', reason);
+  assert.ok(requests.some(request => request.role === 'manager' && reason.test(request.prompt)));
+  const rows = conversationRows(readRecord(store, id), project, { since: null, calls: [], requests: [] });
+  assert.ok(rows.some(row => row.item_id === 't2' && reason.test(String(row.progress))));
+  assert.match(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8'), reason);
 });
 
 test('a task that deletes its own worktree goes on in the workspace: its Reviewer starts there, on a frozen candidate (replays worktree-deleted)', async t => {

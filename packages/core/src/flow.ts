@@ -20,7 +20,7 @@ import { effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorM
 import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { keep, titleOf, under } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
-import { forgetWorktree, freeze, isCheckout, makeWorktree } from './worktrees.js';
+import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
 import { Progress } from './progress.js';
 import { PROGRESS_BRANCH, publish } from './publish.js';
 import { closeLetterbox, letterbox } from './letters.js';
@@ -388,7 +388,7 @@ export class Flow {
     };
     for (;;) {
       if (this.going(project)) {
-        for (const task of openTasks(project)) if (!running.has(task) && ready(project, task)) start(task, () => this.carry(project, task));
+        for (const task of openTasks(project)) if (!running.has(task) && !this.closingTasks.has(task) && ready(project, task)) start(task, () => this.carry(project, task));
         if (!running.has('planner') && project.inbox.length && !held(project, null)) start('planner', () => this.plan(project));
       }
       const looks = this.looks.get(project.id) ?? new Set<Promise<void>>();
@@ -415,7 +415,7 @@ export class Flow {
 
   private async carry(project: Project, task: Task): Promise<void> {
     this.place(project, task);
-    while (task.status === 'open' && ready(project, task) && this.going(project)) await this.work(project, task);
+    while (task.status === 'open' && !this.closingTasks.has(task) && ready(project, task) && this.going(project)) await this.work(project, task);
   }
 
   /** As a task begins it works in the workspace, unless another open task already works on the project;
@@ -514,6 +514,7 @@ export class Flow {
 
   private async work(project: Project, task: Task): Promise<void> {
     const role = task.holder;
+    const closed = () => task.status !== 'open' || this.closingTasks.has(task);
     // A letter can restart the turn. Count what each prompt actually included, not only the first one's mail.
     const taken = new Set<Note>();
     const turn = () => this.call(project, role, task, resumed => {
@@ -521,7 +522,7 @@ export class Flow {
       return [taskPrompt(project, task, resumed), claimPrompt(this.store.home, task)].filter(Boolean).join('\n\n');
     });
     const handoff = (await (role === 'reviewer' ? this.reviewTurn(task, turn) : turn()))?.handoff;
-    if (!handoff || task.status !== 'open') return;
+    if (!handoff || closed()) return;
     const unread = task.unread?.filter(note => !taken.has(note) && !this.steered.has(note)) ?? [];
     if (unread.length) task.unread = unread;
     else delete task.unread;
@@ -531,7 +532,7 @@ export class Flow {
     for (const { task: id, letter: text } of handoff.tell ?? []) if (id !== task.id) {
       await this.taskLetter(project, role, id, text);
       // The Planner may have withdrawn this task while another CLI took the letter.
-      if (task.status !== 'open') return;
+      if (closed()) return;
     }
     if (handoff.look) this.lookAt(project, task, handoff.look);
     if (task.claim?.limits && role === 'engineer' && to === 'engineer' && !handoff.look) {
@@ -541,12 +542,12 @@ export class Flow {
       else {
         delete project.sessions[task.id + '.engineer'];
         await this.callAgent.close?.(project.id + '/' + task.id + '.engineer');
-        if (task.status !== 'open' || !this.going(project)) return;
+        if (closed() || !this.going(project)) return;
       }
     }
     if (task.claim && to !== 'operator' && !(role === 'engineer' && to === 'engineer')) {
       const receipt = await assess(this.store.home, project.workdir, task, letter, to, this.turnSignal(task));
-      if (task.status !== 'open' || !this.going(project)) return;
+      if (closed() || !this.going(project)) return;
       task.claim.receipt = receipt;
       to = receipt.outcome === 'pending' ? 'reviewer' : receipt.outcome === 'returned' ? 'engineer' : task.from;
       this.record(project, { type: 'claim.checked', task: task.id, receipt });
@@ -570,14 +571,17 @@ export class Flow {
         }
         break;
       case 'planner': case 'manager': {
+        if (typeof task.place === 'object') await this.stopTask(project, task);
+        if (task.status !== 'open') return;
         const finish = this.stageClose(project, task, role, letter);
-        const result = handedTo(role, task, letter) + verdict(task);
-        if (to === 'planner') project.inbox.push(result);
-        // The closing snapshot must already include the result and any copy to the Manager.
-        const queued = this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) + verdict(task) : result);
-        finish();
-        if (to === 'manager') await this.handOver(project, queued);
-        else this.notifyManager(project, queued);
+        const queued = finish(warning => {
+          const suffix = verdict(task) + (warning ? `\n\n${warning}` : '');
+          const result = handedTo(role, task, letter) + suffix;
+          if (to === 'planner') project.inbox.push(result);
+          return this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) + suffix : result);
+        });
+        if (queued && to === 'manager') await this.handOver(project, queued);
+        else if (queued) this.notifyManager(project, queued);
         break;
       }
       case 'operator':
@@ -661,7 +665,7 @@ export class Flow {
 
   /** A look that failed holds nothing up: the Engineer hears of it, and goes on. */
   private async lookFailed(project: Project, task: Task): Promise<void> {
-    if (task.status === 'open') await this.taskLetter(project, 'reviewer', task.id, 'The look you asked for failed before the Reviewer wrote back. Go on; ask again if you still need it.');
+    if (task.status === 'open' && !this.closingTasks.has(task)) await this.taskLetter(project, 'reviewer', task.id, 'The look you asked for failed before the Reviewer wrote back. Go on; ask again if you still need it.');
   }
 
   /** A letter to the Manager stays in the record until a Manager turn takes it. */
@@ -692,6 +696,23 @@ export class Flow {
   private readonly running = new Set<string>();
   /** A withdrawal ends the task's pending waits as well as its running CLIs. */
   private readonly taskStops = new WeakMap<Task, AbortController>();
+  private readonly closingTasks = new WeakMap<Task, Promise<void>>();
+
+  /** Revoke access immediately while leaving the task open until its result can be saved with the close. */
+  private stopTask(project: Project, task: Task): Promise<void> {
+    let closing = this.closingTasks.get(task);
+    if (!closing) {
+      const prefix = `${project.id}/${task.id}.`;
+      closeLetterbox(prefix);
+      // Capture the active CLIs before the abort removes them from the session registry.
+      closing = (this.callAgent.close?.(prefix) ?? Promise.resolve()).catch(error => {
+        process.stderr.write(`${project.id}/${task.id}: could not close the task sessions: ${String(error)}\n`);
+      });
+      this.closingTasks.set(task, closing);
+      this.taskStops.get(task)?.abort();
+    }
+    return closing;
+  }
 
   private turnSignal(task: Task | null): AbortSignal | undefined {
     const parent = this.options.signal;
@@ -742,10 +763,16 @@ export class Flow {
     const base = project.tasks.length;
     const handoff = (await this.call(project, 'planner', null, () => plannerPrompt(project), { planner_inputs: taken }))?.handoff;
     if (!handoff) return;
+    const { to, letters, tasks } = handoff;
+    if (to === 'engineer') {
+      const withdrawals = openTasks(project).filter(task => tasks?.some(item => item.withdraw && item.task === task.id));
+      const stopping = withdrawals.map(task => this.stopTask(project, task));
+      // A withdrawn process may finish writing as it stops. Drain it before making the plan visible.
+      if (withdrawals.some(task => typeof task.place === 'object')) await Promise.all(stopping);
+    }
     project.inbox.splice(0, taken);
     project.beside?.splice(0, seen);
     if (!project.beside?.length) delete project.beside;
-    const { to, letters, tasks } = handoff;
     // A letter to itself opens nothing: the Planner reads on when the next letter comes; nor does
     // one naming a task, which its holder reads as soon as they can, or once it has closed, the Planner.
     if (to === 'engineer') {
@@ -782,7 +809,10 @@ export class Flow {
           afterSave.push(() => this.record(project, event));
         } else if (withdraw) {
           const task = openTasks(project).find(task => task.id === id);
-          if (task) afterSave.push(this.stageClose(project, task, 'planner', letter));
+          if (task) {
+            const finish = this.stageClose(project, task, 'planner', letter);
+            afterSave.push(() => { finish(); });
+          }
           else this.returnLetter(project, 'planner', id, letter);
         } else {
           const offer = this.stageLetter(project, 'planner', id, letter);
@@ -873,7 +903,8 @@ export class Flow {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const signal = this.turnSignal(task);
-    const cancelled = () => signal?.aborted || usageHeld(project) || (task && task.status !== 'open');
+    const taskClosing = () => task && (task.status !== 'open' || this.closingTasks.has(task));
+    const cancelled = () => signal?.aborted || usageHeld(project) || taskClosing();
     if (cancelled()) return null;
     // A task's Reviewer is one session, its looks and reviews alike, kept like the Engineer's.
     const key = task ? `${task.id}.${role}` : role;
@@ -941,7 +972,7 @@ export class Flow {
       this.record(project, { type: 'call.end', role, ...where, callId: '', threadId: null, completed: false, error, model: null, usage: null, ms: 0 });
       // A task withdrawn while its turn went on is over: nothing of the turn is taken or tried again.
       const waiting = this.clearDelivery(session);
-      if (task && task.status !== 'open') return null;
+      if (taskClosing()) return null;
       if (waiting && await waiting) return this.call(project, role, task, prompt, turn);
       const again = await this.tryAgain(project, role, key, turn, error, signal);
       if (again) return this.call(project, role, task, prompt, again);
@@ -982,7 +1013,7 @@ export class Flow {
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
       ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {} });
     if (usageWriteFailed || usageHeld(project) && !handoff) return null;
-    if (task && task.status !== 'open') return null;
+    if (taskClosing()) return null;
     if (handoff) {
       const { to, letters, tasks } = handoff;
       // What a letter hands over is files the operator can open, by their paths in the workspace: one
@@ -1109,7 +1140,8 @@ export class Flow {
 
   /** Queue the unread mail with the change of holder. Commit the close only once
    * its caller has queued the result, before notifying anyone. */
-  private stageClose(project: Project, task: Task, from: Role, letter: string): () => void {
+  private stageClose(project: Project, task: Task, from: Role, letter: string):
+    (queueResult?: (warning: string | undefined) => ManagerLetter) => ManagerLetter | undefined {
     const returned: ManagerLetter[] = [];
     for (const note of task.unread ?? []) {
       const text = unread(task.id, note.text);
@@ -1121,25 +1153,31 @@ export class Flow {
     const established = !task.claim || task.claim.receipt?.outcome === 'accepted' && from !== 'planner';
     Object.assign(task, { status: established ? 'closed' : 'unestablished', note: { from, text: letter } });
     // Revoke access now. A later write of this plan or any of its events can fail.
-    this.taskStops.get(task)?.abort();
-    closeLetterbox(`${project.id}/${task.id}.`);
-    void this.callAgent.close?.(`${project.id}/${task.id}.`).catch(error =>
-      process.stderr.write(`${project.id}/${task.id}: could not close the task sessions: ${String(error)}\n`));
-    return () => {
-      this.finishClose(project, task);
+    void this.stopTask(project, task);
+    return queueResult => {
+      let worktree: FlowEvent | undefined;
+      let warning: string | undefined;
+      if (typeof task.place === 'object') {
+        const { dir } = task.place;
+        try {
+          const deleted = forgetWorktree(project.workdir, dir);
+          worktree = { type: 'task.worktree', task: task.id, dir, ...deleted ? { removed: true } : { kept: true } };
+          const changes = deleted ? [] : worktreeChanges(project.workdir, task.place);
+          if (changes.length) warning = `Task ${task.id} closed with ${changes.join(' and ')}. Argus kept the worktree at ${dir} for recovery.`;
+        } catch (error) {
+          worktree = { type: 'task.worktree', task: task.id, dir, error: String(error) };
+          warning = `Argus could not check task ${task.id}'s worktree at ${dir} for undelivered changes. Inspect it before relying on the workspace result.`;
+        }
+      }
+      // The closing snapshot includes the result, its copy to the Manager, and any warning.
+      const queued = queueResult?.(warning);
+      if (!queueResult && warning) returned.push(this.queueManager(project, warning));
+      this.record(project, { type: 'task.closed', task: task.id, ...warning ? { worktreeWarning: warning } : {},
+        ...task.status === 'unestablished' ? { unestablished: task.claim?.receipt?.detail || 'No independent acceptance.' } : {} });
+      if (worktree) this.record(project, worktree);
       for (const waiting of returned) this.notifyManager(project, waiting);
+      return queued;
     };
-  }
-
-  private finishClose(project: Project, task: Task): void {
-    this.record(project, { type: 'task.closed', task: task.id,
-      ...task.status === 'unestablished' ? { unestablished: task.claim?.receipt?.detail || 'No independent acceptance.' } : {} });
-    if (typeof task.place === 'object') {
-      try {
-        const deleted = forgetWorktree(project.workdir, task.place.dir);
-        this.record(project, { type: 'task.worktree', task: task.id, dir: task.place.dir, ...deleted ? { removed: true } : { kept: true } });
-      } catch (error) { this.record(project, { type: 'task.worktree', task: task.id, dir: task.place.dir, error: String(error) }); }
-    }
   }
 
   /** The question's letter is in the record already; its asker waits for the answer. */

@@ -159,7 +159,7 @@ export type FlowEvent =
   /** A letter written during a turn, to its readers and copied to others, as the work goes on. */
   | { type: 'letter'; role: Role; task?: string; to: string[]; cc: string[]; text: string }
   | { type: 'task.added'; task: Task }
-  | { type: 'task.closed'; task: string; unestablished?: string }
+  | { type: 'task.closed'; task: string; unestablished?: string; worktreeWarning?: string }
   | { type: 'claim.checked'; task: string; receipt: Receipt }
   | { type: 'task.worktree'; task: string; dir?: string; base?: string; removed?: true; kept?: true; error?: string }
   /** A session past the project's limit of context, replaced by a fresh one; `calls` hold its record. */

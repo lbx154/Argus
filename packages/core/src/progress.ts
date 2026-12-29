@@ -16,6 +16,7 @@ interface Board {
   opened: Map<string, string>;
   started: Map<string, string>;
   closed: Map<string, string>;
+  worktreeWarnings: Map<string, string>;
   cost: Map<string, number>;
   /** Each role's (on each task) last letter: when, and its first line. */
   said: Map<string, { at: string; to: string[]; text: string }>;
@@ -56,7 +57,10 @@ function take(board: Board, event: Dated): void {
     if (event.task) board.cost.set(event.task, (board.cost.get(event.task) ?? 0) + cost);
   }
   else if (event.type === 'task.added') board.opened.set(event.task.id, event.ts);
-  else if (event.type === 'task.closed') board.closed.set(event.task, event.ts);
+  else if (event.type === 'task.closed') {
+    board.closed.set(event.task, event.ts);
+    if (event.worktreeWarning) board.worktreeWarnings.set(event.task, event.worktreeWarning);
+  }
   else if (event.type === 'handoff') board.said.set(who, { at: event.ts, to: [event.to], text: line(event.letter) });
   else if (event.type === 'letter') board.said.set(who, { at: event.ts, to: [...event.to, ...event.cc], text: line(event.text) });
 }
@@ -127,6 +131,7 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     '| --- | --- | --- | --- | --- | --- |',
     ...[...open, ...closed].map(row),
     ...left.length ? ['', `## ${words.left}`, '', words.leftWhy, '', ...left.map(({ id, dir }) => `- ${id}: ${sizes.has(dir) ? `${size(sizes.get(dir)!)}, ` : ''}${dir}`),
+      ...left.flatMap(({ id }) => board.worktreeWarnings.has(id) ? ['', board.worktreeWarnings.get(id)!] : []),
       ...left.length > 1 && left.every(({ dir }) => sizes.has(dir)) ? ['', `${words.total}: ${size(left.reduce((sum, { dir }) => sum + sizes.get(dir)!, 0))}`] : []] : [],
     '',
     `## ${words.said}`,
@@ -173,7 +178,7 @@ export class Progress {
 
   /** The record so far, this event included; a step changes nothing here, and a line cut short is skipped. */
   private read({ id, request }: Project): Board {
-    const board: Board = { spent: 0, opened: new Map(), started: new Map(), closed: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
+    const board: Board = { spent: 0, opened: new Map(), started: new Map(), closed: new Map(), worktreeWarnings: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
     let text = '';
     try { text = readFileSync(join(this.store.dir(id), 'events.jsonl'), 'utf8'); } catch { return board; }
     for (const entry of text.split('\n')) {

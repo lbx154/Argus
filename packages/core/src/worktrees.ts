@@ -58,3 +58,13 @@ export function forgetWorktree(workdir: string, dir: string): boolean {
   git(workdir, ['worktree', 'prune']);
   return true;
 }
+
+/** Local changes and commits still outside the workspace's history, excluding Argus's starting snapshot. */
+export function worktreeChanges(workdir: string, { dir, base }: { dir: string; base: string }): string[] {
+  if (!isCheckout(dir)) throw new Error('The task directory is no longer a Git checkout.');
+  const workspaceHead = git(workdir, ['rev-parse', '--revs-only', 'HEAD']);
+  return [
+    ...git(dir, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']) ? ['uncommitted changes'] : [],
+    ...git(dir, ['rev-list', '--max-count=1', 'HEAD', '--not', base, ...workspaceHead ? [workspaceHead] : []]) ? ['commits outside the workspace history'] : [],
+  ];
+}
