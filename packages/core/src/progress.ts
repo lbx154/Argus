@@ -3,10 +3,10 @@
 // by each event after, and written by nothing else.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FlowEvent, Project, Store } from './store.js';
+import { writeAtomically, type FlowEvent, type Project, type Store } from './store.js';
 import { isCheckout } from './worktrees.js';
 
 type Dated = FlowEvent & { ts: string };
@@ -154,17 +154,17 @@ export class Progress {
 
   constructor(private readonly store: Store) {}
 
-  /** After an interrupted write, the snapshot and journal can be newer than the page. */
+  /** Rebuild an empty page or one out of date with the snapshot and journal. */
   restore(project: Project): void {
     const dir = this.store.dir(project.id);
     const page = join(dir, 'PROGRESS.md');
     const modified = (file: string) => statSync(file, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
-    const written = modified(page);
+    const written = statSync(page, { bigint: true, throwIfNoEntry: false });
     const events = modified(join(dir, 'events.jsonl'));
     if (written === undefined && events === undefined && !project.tasks.some(task => task.worktreeWarning)) return;
     const saved = modified(join(dir, 'project.json'));
-    if (written !== undefined && written > (saved ?? 0n) && written > (events ?? 0n)) return;
-    writeFileSync(page, render(project, this.read(project), new Date().toISOString(), this.sizes));
+    if (written && written.size > 0n && written.mtimeNs > (saved ?? 0n) && written.mtimeNs > (events ?? 0n)) return;
+    writeAtomically(page, render(project, this.read(project), new Date().toISOString(), this.sizes));
   }
 
   /** Takes an event just recorded and rewrites the project's PROGRESS.md. */
@@ -175,7 +175,7 @@ export class Progress {
     if (board) take(board, { ts: now, ...event } as Dated);
     else this.boards.set(project.id, board = this.read(project));
     if (event.type === 'call.start' && !firstStart) return;
-    const write = (): void => writeFileSync(join(this.store.dir(project.id), 'PROGRESS.md'), render(project, board, new Date().toISOString(), this.sizes));
+    const write = (): void => writeAtomically(join(this.store.dir(project.id), 'PROGRESS.md'), render(project, board, new Date().toISOString(), this.sizes));
     write();
     // A worktree's size is read beside the work, and the page written again once it is known.
     for (const { dir } of leftBy(project)) {

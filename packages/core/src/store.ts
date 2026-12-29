@@ -248,9 +248,7 @@ export class Store {
   }
 
   save(project: Project): void {
-    const path = join(this.dir(project.id), 'project.json');
-    writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(project, null, 2) + '\n');
-    replace(`${path}.${process.pid}.tmp`, path);
+    writeAtomically(join(this.dir(project.id), 'project.json'), JSON.stringify(project, null, 2) + '\n');
   }
 
   append(id: string, event: FlowEvent): void {
@@ -296,6 +294,12 @@ function endsLine(path: string): boolean {
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
+
+export function writeAtomically(path: string, text: string): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, text);
+  replace(temp, path);
+}
 
 /** Rename `from` over `to`. Windows refuses while another program (a virus scanner, an indexer)
  * has `to` open, which lasts a moment: it is tried again for up to two seconds. */

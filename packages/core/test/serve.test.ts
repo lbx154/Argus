@@ -560,7 +560,8 @@ test('a closing handoff without files clears earlier open files and does not inf
   assert.deepEqual((await get<ProgressMap>(`/api/projects/${project.id}/map`)).tasks[0]!.result_paths, []);
 });
 
-test('startup redraws the progress page when only the closed worktree snapshot survived', async t => {
+for (const empty of [false, true]) test(empty ? 'startup redraws a newer but empty progress page'
+  : 'startup redraws the progress page when only the closed worktree snapshot survived', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-progress-restart-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const store = new Store(home);
@@ -582,6 +583,12 @@ test('startup redraws the progress page when only the closed worktree snapshot s
 
   const warning = 'Argus could not confirm the task stopped. The worktree check may be incomplete.';
   store.save({ ...project, status: 'stopped', tasks: [{ ...task, status: 'closed', worktreeWarning: warning }] });
+  if (empty) {
+    await writeFile(page, '');
+    const later = new Date(Date.now() + 60_000);
+    await utimes(page, later, later);
+    assert.ok((await stat(page)).mtimeMs > (await stat(join(store.dir(project.id), 'project.json'))).mtimeMs);
+  }
   // The process exited before appending the close event or updating the Markdown.
   const served = await serve({ store: new Store(home), backend: 'codex', model: null, port: 0, web: home,
     callAgent: async () => { throw new Error('No agent call expected'); } });
