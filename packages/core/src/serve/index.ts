@@ -236,8 +236,8 @@ export async function serve(options: ServeOptions): Promise<Served> {
     }],
     ['GET', /^\/api\/application-brand$/, () => BRAND],
     // The brand is Argus's own, so its manifest is the one the page was built with.
-    ['GET', /^\/api\/application-brand\/manifest\.webmanifest$/, ({ request, response }) => {
-      if (!sendStatic(request, response, options.web, '/manifest.webmanifest')) throw new HttpError(404, 'Not Found');
+    ['GET', /^\/api\/application-brand\/manifest\.webmanifest$/, async ({ request, response }) => {
+      if (!await sendStatic(request, response, options.web, '/manifest.webmanifest')) throw new HttpError(404, 'Not Found');
     }],
     ['GET', /^\/api\/projects$/, list],
     // Installation and version probes belong to Settings, never to a snapshot.
@@ -345,7 +345,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
     ['GET', /^\/api\/projects\/([^/]+)\/progress$/, ({ params: [id], request, response }) => {
       const file = join(store.dir(project(id!).id), 'PROGRESS.md');
       if (!existsSync(file)) throw new HttpError(404, 'no progress yet');
-      sendFile(request, response, file, statSync(file).size, { 'content-type': 'text/markdown; charset=utf-8' });
+      return sendFile(request, response, file, statSync(file).size, { 'content-type': 'text/markdown; charset=utf-8' });
     }],
     ['GET', /^\/api\/projects\/([^/]+)\/map-trace$/, ({ params: [id], url }) => taskTrace(store, project(id!), url.searchParams.get('task') ?? '')],
     ['POST', /^\/api\/projects\/([^/]+)\/message\/stream$/, async context => {
@@ -423,7 +423,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       const path = url.searchParams.get('path') ?? '';
       const found = result(work, path, url.searchParams.get('delivery'));
       if (!found) throw new HttpError(404, 'no such result');
-      sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, url.searchParams.get('download') === 'true', found.path));
+      return sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, url.searchParams.get('download') === 'true', found.path));
     }],
     // A file the 3D viewer's model names: a mesh, a texture, a glTF buffer.
     ['GET', /^\/api\/projects\/([^/]+)\/artifact\/model-asset$/, ({ params: [id], url, request, response }) => {
@@ -434,7 +434,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
         if ((found = result(work, path, url.searchParams.get('delivery')))) break;
       }
       if (!found) throw new HttpError(404, `the model's file is not in the workspace: ${ref}`);
-      sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, false, found.path));
+      return sendFile(request, response, found.file, found.stat.size, rawHeaders(found.file, false, found.path));
     }],
     ...library(store), ...workspace(project), ...sites.routes, ...records(store, runs, project), ...resources(project),
   ];
@@ -459,7 +459,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       return;
     }
     if (!url.pathname.startsWith('/api/')) {
-      if (method === 'GET' && sendStatic(request, response, options.web, decodeURIComponent(url.pathname))) return;
+      if (method === 'GET' && await sendStatic(request, response, options.web, decodeURIComponent(url.pathname))) return;
       throw new HttpError(404, 'Not Found');
     }
     // Without a bearer secret, browser access belongs to this API's own origin. A token
@@ -479,7 +479,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
       const result = await handler({
         request, response, url, params: match.slice(1).map(decodeURIComponent), body: () => body ??= readBody(request),
       });
-      if (!response.headersSent) json(response, 200, result);
+      if (!response.headersSent && !response.destroyed) json(response, 200, result);
       return;
     }
     throw new HttpError(404, 'Not Found');

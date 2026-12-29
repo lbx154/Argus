@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeProcess, type ProcessExit } from '../src/process.js';
 
+test('thousands of short lines plus the final response fit within their byte budget', { timeout: 10_000 }, async () => {
+  const lines: string[] = [];
+  let result: ProcessExit | undefined;
+  const output = 'a\n'.repeat(2048) + '\nok\n';
+  for await (const event of executeProcess({
+    executable: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(output)})`],
+    cwd: process.cwd(), input: '', maxBufferedBytes: Buffer.byteLength(output),
+  })) {
+    if (event.type === 'line') lines.push(event.line);
+    else result = event;
+  }
+  assert.equal(result?.stopKind, null);
+  assert.deepEqual(lines, output.split('\n').slice(0, -1));
+});
+
 const cases = [
   { name: 'empty output', text: '', limit: 8, lines: [] },
   { name: 'empty lines and no phantom final line', text: '\n\r\n\n', limit: 8, lines: ['', '', ''] },

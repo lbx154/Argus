@@ -10,6 +10,7 @@ import test from 'node:test';
 import { Store } from '../src/store.js';
 import { launcher } from '../src/agent/sandbox.js';
 import { hostPort, serve } from '../src/serve/index.js';
+import { sendFile } from '../src/serve/files.js';
 import { preview } from '../src/serve/preview.js';
 
 async function setup(t: test.TestContext, options: { host?: string; previewUrl?: string; token?: string } = {}) {
@@ -98,6 +99,29 @@ test('the preview hostname matcher accepts mixed-case DNS names', async t => {
   t.after(() => sites.close());
   assert.equal(sites.isHost('P-AbC.eXample.COM.'), true);
   assert.equal(sites.isHost('P-AbC.eXample.COM.invalid'), false);
+});
+
+test('a file removed after its metadata was read returns 404 and the next file can still be sent', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'argus-file-stream-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'result.txt');
+  await writeFile(file, 'result');
+  const { size } = await stat(file);
+  await rm(file);
+  const server = createServer((request, response) => sendFile(request, response, file, size, { 'content-type': 'text/plain' }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = `http://127.0.0.1:${address.port}/`;
+  const missing = await fetch(url, { signal: AbortSignal.timeout(2000) });
+  assert.equal(missing.status, 404);
+  await missing.text();
+  await writeFile(file, 'result');
+  const found = await fetch(url, { headers: { range: 'bytes=1-3' }, signal: AbortSignal.timeout(2000) });
+  assert.equal(found.status, 206);
+  assert.equal(await found.text(), 'esu');
 });
 
 // The live audit of 2026-10-31: each deploy or restart of a hosted cockpit broke every preview open or shared.

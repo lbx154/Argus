@@ -25,6 +25,7 @@ export interface ProcessOptions {
 }
 
 type Line = { type: 'line'; stream: 'stdout' | 'stderr'; line: string };
+type LineBatch = { stream: Line['stream']; text: string; offset: number };
 export interface ProcessExit {
   type: 'exit';
   code: number | null;
@@ -33,26 +34,44 @@ export interface ProcessExit {
   error: string | null;
 }
 
-/** A bounded channel; an unread stream must not exhaust the supervisor's heap. */
+/** Queue one string per input chunk so a burst of short lines uses little beyond its byte budget. */
 class LineChannel {
-  private items: Array<{ value: Line; size: number }> = [];
+  private readonly pending: string[] = [];
+  private incoming: LineBatch[] = [];
+  private reading: LineBatch[] = [];
   private bytes = 0;
   private closed = false;
   private wake: (() => void) | undefined;
   constructor(private readonly limit: number) {}
-  push(value: Line): boolean {
-    const size = Buffer.byteLength(value.line) + 1;
-    if (this.closed || this.items.length >= 1024 || this.bytes + size > this.limit) return false;
-    this.items.push({ value, size });
+  push(line: string): boolean {
+    const size = Buffer.byteLength(line) + 1;
+    if (this.closed || this.bytes + size > this.limit) return false;
+    this.pending.push(line);
     this.bytes += size;
-    this.wake?.();
     return true;
+  }
+  flush(stream: Line['stream']): void {
+    if (!this.pending.length) return;
+    this.incoming.push({ stream, text: this.pending.join('\n') + '\n', offset: 0 });
+    this.pending.length = 0;
+    this.wake?.();
   }
   close(): void { this.closed = true; this.wake?.(); }
   async next(): Promise<Line | undefined> {
     while (true) {
-      const item = this.items.shift();
-      if (item) { this.bytes -= item.size; return item.value; }
+      if (!this.reading.length && this.incoming.length) {
+        this.reading = this.incoming.reverse();
+        this.incoming = [];
+      }
+      const batch = this.reading.at(-1);
+      if (batch) {
+        const end = batch.text.indexOf('\n', batch.offset);
+        const line = batch.text.slice(batch.offset, end);
+        batch.offset = end + 1;
+        if (batch.offset === batch.text.length) this.reading.pop();
+        this.bytes -= Buffer.byteLength(line) + 1;
+        return { type: 'line', stream: batch.stream, line };
+      }
       if (this.closed) return undefined;
       await new Promise<void>(resolve => { this.wake = resolve; });
       this.wake = undefined;
@@ -184,7 +203,7 @@ export async function* executeProcess(options: ProcessOptions): AsyncGenerator<L
       pending = [];
       pendingBytes = 0;
       if (stopKind) return;
-      if (!channel.push({ type: 'line', stream, line: line.replace(/\r$/, '') })) {
+      if (!channel.push(line.replace(/\r$/, ''))) {
         requestStop('output_limit', 'Runner output exceeded its bounded buffer.');
       }
     };
@@ -217,10 +236,12 @@ export async function* executeProcess(options: ProcessOptions): AsyncGenerator<L
     const data = (chunk: Buffer): void => {
       idle?.refresh();
       if (!stopKind) consume(decoder.write(chunk));
+      channel.flush(stream);
     };
     const end = (): void => {
       consume(decoder.end());
       if (pending.length) emit();
+      channel.flush(stream);
     };
     child[stream].on('data', data);
     child[stream].on('end', end);
