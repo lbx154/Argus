@@ -168,7 +168,13 @@ export async function* executeProcess(options: ProcessOptions): AsyncGenerator<L
       });
       return;
     }
-    void running().then(targets => kill(targets, force ? 'SIGKILL' : 'SIGTERM'));
+    // Signal the group we created before looking for descendants that might have left it.
+    // The full process scan must not delay either TERM or the grace timer's KILL.
+    if (!groupGone) {
+      try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM'); }
+      catch { groupGone = true; }
+    }
+    void carrying(`ARGUS_TURN=${turn}`).then(targets => kill(targets, forced ? 'SIGKILL' : 'SIGTERM'));
   };
   const requestStop = (kind: RunnerStopKind, message: string): void => {
     if (stopKind || closed) return;
