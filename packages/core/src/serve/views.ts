@@ -306,9 +306,9 @@ function usage({ rows, damaged }: UsageLines, calls: Live['calls'] = [], now = 0
 const unanswered = (project: Project): Set<string> =>
   new Set((project.forManager ?? []).flatMap(letter => typeof letter === 'string' ? [] : letter.request_id ?? []));
 
-/** Whether Resume has work to take up: letters to the Manager no turn took, failed turns, or the
- * open work and the Planner's letters the operator stopped. */
-const resumable = (project: Project): boolean => Boolean(project.forManager?.length) || project.status === 'failed'
+/** Whether Resume has work to take up: letters to the Manager no turn took, failed turns, a
+ * hold to lift, or the open work and the Planner's letters the operator stopped. */
+const resumable = (project: Project): boolean => Boolean(project.forManager?.length) || project.status === 'failed' || Boolean(project.progressHold)
   || project.status === 'stopped' && (openTasks(project).length > 0 || project.inbox.length > 0);
 
 /** Live calls joined to the request cards their answers belong to. */

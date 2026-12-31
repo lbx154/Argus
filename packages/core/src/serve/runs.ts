@@ -184,6 +184,7 @@ export class Runs {
       send({ type: 'delta', event });
       return { type: 'done', result: { kind: handoff.to === 'operator' ? 'chat' : 'task', reply: handoff.letters.join('\n\n') } };
     } catch (error) {
+      try { this.store.load(id); } catch (cause) { return { type: 'error', error: this.store.damage(id, cause) }; }
       return { type: 'error', error: error instanceof Error ? error.message : String(error) };
     } finally {
       if (ownsRequest) { requests.delete(request); this.changed(id); }

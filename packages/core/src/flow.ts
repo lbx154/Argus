@@ -377,7 +377,7 @@ export class Flow {
     // Pending team letters from older records acquire their identity before being called.
     if (project.forManager?.some(letter => typeof letter === 'string')) {
       project.forManager = nameLegacyInputs(this.store, project);
-      this.store.save(project);
+      this.save(project);
     }
     delete project.restLetters;
     if (project.failures?.length) Object.assign(project, { failures: [], error: null });
@@ -394,7 +394,7 @@ export class Flow {
   edit(id: string, change: (project: Project) => void): void {
     const project = this.project(id);
     change(project);
-    this.store.save(project);
+    this.save(project);
   }
 
   /** Pushes the project to its publish remote now, as it stands. */
@@ -470,7 +470,7 @@ export class Flow {
       const failed = Boolean(project.failures?.length);
       this.status(project, failed ? 'failed' : project.questions.length ? 'asking' : 'idle', failed ? project.error : null);
     }
-    this.store.save(project);
+    this.save(project);
   }
 
   private going(project: Project): boolean {
@@ -506,7 +506,7 @@ export class Flow {
       try { task.frozen = { start: typeof task.place === 'object' ? task.place.base : freeze(project.workdir, `Argus: the workspace as task ${task.id} began`) }; }
       catch { /* a checkout git cannot read: the Reviewer reads the files as they are */ }
     }
-    this.store.save(project);
+    this.save(project);
   }
 
   /** The Manager's turns on a project come one after another, in the order their letters came. */
@@ -576,7 +576,7 @@ export class Flow {
       }
       if (wake && project.status === 'working') this.record(project, { type: 'status', status: 'working' });
     }
-    if (handoff) this.store.save(project);
+    if (handoff) this.save(project);
     this.run(project);
     return handoff;
   }
@@ -702,8 +702,8 @@ export class Flow {
   private reader(project: Project, role: Role, task: Task | null, name: string, copy = false): (letter: string) => Promise<void> {
     if (name === 'manager') return async letter => { this.tellManager(project, letter); };
     // A copy asks nothing of the Planner: it reads it beside its next letter, and is not woken for it.
-    if (name === 'planner' && copy) return async letter => { (project.beside ??= []).push(letter); this.store.save(project); };
-    if (name === 'planner') return async letter => { project.inbox.push(letter); this.store.save(project); this.works.get(project.id)?.wake(); };
+    if (name === 'planner' && copy) return async letter => { (project.beside ??= []).push(letter); this.save(project); };
+    if (name === 'planner') return async letter => { project.inbox.push(letter); this.save(project); this.works.get(project.id)?.wake(); };
     if (name === 'reviewer') {
       if (role !== 'engineer' || !task) throw new Error('only an Engineer writes to the Reviewer of their task; for another task, name the task');
       return async letter => this.lookAt(project, task, letter);
@@ -747,7 +747,7 @@ export class Flow {
   /** Sends a team or host letter to the Manager alongside work under way. */
   private tellManager(project: Project, text: string): void {
     const letter = this.queueManager(project, text);
-    this.store.save(project);
+    this.save(project);
     this.notifyManager(project, letter);
   }
 
@@ -817,7 +817,7 @@ export class Flow {
       const at = project.forManager?.indexOf(letter) ?? -1;
       if (handoff && at >= 0) {
         project.forManager!.splice(at, 1);
-        this.store.save(project);
+        this.save(project);
       }
       return handoff;
     } finally {
@@ -895,13 +895,13 @@ export class Flow {
           if (offer) afterSave.push(offer);
         }
       }
-      this.store.save(project);
+      this.save(project);
       await Promise.all(afterSave.map(deliver => deliver()));
     }
     else if (to === 'operator') this.ask(project, 'planner', null, read(handoff));
     else if (to === 'manager') {
       const queued = this.queueManager(project, handedTo('planner', null, read(handoff)));
-      this.store.save(project);
+      this.save(project);
       await this.handOver(project, queued);
     }
   }
@@ -909,7 +909,7 @@ export class Flow {
   /** A letter stays on its task till a turn that read it ends; a backend that takes one reads it as it goes. */
   private async taskLetter(project: Project, from: Note['from'], id: string, letter: string): Promise<void> {
     const offer = this.stageLetter(project, from, id, letter);
-    this.store.save(project);
+    this.save(project);
     if (offer) await offer();
   }
 
@@ -1048,7 +1048,7 @@ export class Flow {
         this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', spending.error);
       } else if (spending.highWater) {
         project.usageHighWater = spending.highWater;
-        this.store.save(project);
+        this.save(project);
       }
       return spending;
     };
@@ -1190,7 +1190,7 @@ export class Flow {
     if (completed && nudged >= NUDGES && turn.afresh === undefined && this.options.retryFailedAfterMs !== undefined
       && role !== 'manager' && !turn.look && !signal?.aborted && project.status !== 'stopped') {
       delete project.sessions[key];
-      this.store.save(project);
+      this.save(project);
       const { refused: _, nudged: __, ...rest } = turn;
       return this.call(project, role, task, prompt, { ...rest, afresh: error ?? '' });
     }
@@ -1213,7 +1213,7 @@ export class Flow {
     if (signal?.aborted || project.status === 'stopped' || usageHeld(project)) return null;
     if (!turn.retried) return { ...turn, retried: true };
     delete project.sessions[key];
-    this.store.save(project);
+    this.save(project);
     const { refused: _, nudged: __, ...rest } = turn;
     return { ...rest, afresh: error } as Turn;
   }
@@ -1231,13 +1231,13 @@ export class Flow {
     if (!project.failures.length) Object.assign(project, { failures: [], error: null });
     this.record(project, { type: 'sent.on', by: 'manager', ...id ? { task: id } : { role: 'planner' as const }, times: project.sentOn[key]! });
     if (project.status === 'failed' && !project.failures.length) this.status(project, 'working');
-    else this.store.save(project);
+    else this.save(project);
   }
 
   private fail(project: Project, role: Role, task: Task | null, error: string, unpaid?: true): void {
     Object.assign(project, { failures: [...project.failures ?? [], { role, task: task?.id ?? null, error, ...unpaid && { unpaid } }], error });
     const goesOn = this.works.has(project.id);
-    if (goesOn || project.status === 'stopped') this.store.save(project);
+    if (goesOn || project.status === 'stopped') this.save(project);
     else this.status(project, 'failed', error);
     // Beside work that goes on, nothing else shows that this part of it waits: the operator is told.
     if (this.options.retryFailedAfterMs !== undefined && goesOn && role !== 'manager' && project.status !== 'stopped') {
@@ -1282,7 +1282,7 @@ export class Flow {
     // Its sessions stayed in the worktree's folder; each goes on in a fresh one that searches its record.
     const own = Object.keys(project.sessions).filter(key => key.startsWith(`${task.id}.`));
     if (own.length) project.moved = [...new Set([...project.moved ?? [], ...own])];
-    this.store.save(project);
+    this.save(project);
   }
 
   /** Queue the unread mail with the change of holder. Commit the close only once
@@ -1338,7 +1338,17 @@ export class Flow {
   /** The question's letter is in the record already; its asker waits for the answer. */
   private ask(project: Project, role: Role, task: Task | null, question: string): void {
     project.questions.push({ role, task: task?.id ?? null, question });
-    this.store.save(project);
+    this.save(project);
+  }
+
+  /** Saves the project's record. Where the one on disk can no longer be read, the store keeps this
+   * one beside it, and the work stops for the operator: turns under way end and are saved there
+   * too, and none starts till the operator has restored the file and resumes. */
+  private save(project: Project): void {
+    const kept = this.store.save(project);
+    if (!kept || project.progressHold) return;
+    project.progressHold = `${kept} The team has stopped. Restore project.json, then Resume.`;
+    this.status(project, 'stopped', project.progressHold);
   }
 
   private status(project: Project, status: Status, error: string | null = null): void {
@@ -1356,7 +1366,10 @@ export class Flow {
   /** A step or a delayed publication is a receipt only. Its originating flow may
    * no longer own the project by the time the publication finishes. */
   private record(project: Project, event: FlowEvent): void {
-    if (event.type !== 'step' && event.type !== 'published') this.store.save(project);
+    const hold = project.progressHold;
+    if (event.type !== 'step' && event.type !== 'published') this.save(project);
+    // Where that save stopped the work, the stop is recorded by now, and this status no longer holds.
+    if (event.type === 'status' && project.progressHold !== hold) return;
     this.store.append(project.id, event);
     if (event.type === 'published') {
       this.options.onEvent?.(event);
