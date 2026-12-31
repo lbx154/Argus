@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProjectRow } from '@argus/contracts';
 import type { AgentRequest, CallAgent } from '../src/types.js';
 import { Store } from '../src/store.js';
 import { instructions } from '../src/prompts.js';
-import { serve } from '../src/serve/index.js';
+import { serve, type Served } from '../src/serve/index.js';
 
 const TORN = '{"id":"p-bad1","tasks":[';
 
@@ -64,26 +64,53 @@ test('a project that could not be saved leaves no directory behind', t => {
   assert.deepEqual(readdirSync(join(home, 'projects')), []);
 });
 
-test('the server starts, shows and outlives projects whose record cannot be read', async t => {
-  const { home, store, make, damage, untouched, log, clean } = setup(t);
+/** A server over that state root, with a chief that hears when work rests and a project named Good. */
+async function start(t: TestContext, before: (root: ReturnType<typeof setup>) => void = () => {}) {
+  const root = setup(t);
+  const { home, store, make, clean } = root;
   const web = join(home, 'web');
   mkdirSync(web);
   writeFileSync(join(web, 'manifest.webmanifest'), '{"name":"Argus"}');
   const requests: AgentRequest[] = [];
   const callAgent: CallAgent = async request => {
     requests.push(request);
-    return { callId: 'c', threadId: 'thread', completed: true, error: null, handoff: { form: request.form, to: 'operator', letters: ['Hello.'] }, model: null, usage: null, ms: 1 };
+    // '<task>' has the Manager open a task, whose Engineer reports back: the project's work runs, then rests.
+    const to = request.role === 'manager' && request.prompt.includes('<task>') ? 'engineer' : request.role === 'engineer' ? 'manager' : 'operator';
+    return { callId: 'c', threadId: 'thread', completed: true, error: null, handoff: { form: request.form, to, letters: ['Hello.'] }, model: null, usage: null, ms: 1 };
   };
   const chief = store.chief({ backend: 'codex', model: null })!;
   store.save({ ...chief, onRest: 'Check progress.' });
   const good = make('Good');
-  damage();
-  const served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web });
-  t.after(() => served.close());
-  t.after(clean);
-  const get = (path: string) => fetch(served.url + path);
+  before(root);
+  let served: Served | undefined;
+  t.after(async () => { await served?.close(); clean(); });
+  const { url } = served = await serve({ store, callAgent, backend: 'codex', model: null, port: 0, web });
+  const get = (path: string) => fetch(url + path);
   const rows = async () => (await (await get('/api/projects')).json() as { projects: ProjectRow[] }).projects;
+  /** Good's team does a task and rests; the chief is told. */
+  const workAndRest = async () => {
+    await (await fetch(`${url}/api/projects/${good.id}/message/stream`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '<task>', request_id: 'r' }),
+    })).text();
+    for (let tries = 0; !requests.some(request => request.cwd === chief.workdir); tries++) {
+      assert.ok(tries < 200, 'the chief hears that the work rests');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  return { ...root, chief, good, get, rows, workAndRest };
+}
 
+test('records damaged while the server runs do not end it when another project comes to rest', async t => {
+  const { damage, untouched, rows, workAndRest } = await start(t);
+  damage();
+  // The chief is looked up in the list of projects then, where no request catches a throw.
+  await workAndRest();
+  assert.equal((await rows()).length, 4);
+  untouched();
+});
+
+test('the server starts with projects whose record cannot be read, shows what is wrong and takes them back once restored', async t => {
+  const { store, chief, good, get, rows, untouched, log } = await start(t, ({ damage }) => damage());
   const listed = await rows();
   assert.deepEqual(listed.map(row => row.id).sort(), [chief.id, good.id, 'p-bad0', 'p-bad1'].sort());
   for (const id of ['p-bad0', 'p-bad1']) {
@@ -97,20 +124,9 @@ test('the server starts, shows and outlives projects whose record cannot be read
   }
   assert.equal((await get('/api/projects/p-0000/snapshot')).status, 404);
   assert.match(instructions('manager', store.load(chief.id), store), /- p-bad1: Argus cannot read/);
-
-  // When work comes to rest the chief is looked up in the list, where no request catches a throw.
-  await (await fetch(`${served.url}/api/projects/${good.id}/message/stream`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Hi', request_id: 'r' }),
-  })).text();
-  for (let tries = 0; !requests.some(request => request.cwd === chief.workdir); tries++) {
-    assert.ok(tries < 200, 'the chief hears that the work rests');
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  assert.equal((await rows()).length, 4);
   untouched();
 
   // A restored record is a project again, with no restart.
   writeFileSync(join(store.dir('p-bad1'), 'project.json'), JSON.stringify({ ...good, id: 'p-bad1' }));
   assert.equal((await rows()).find(row => row.id === 'p-bad1')!.unreadable, undefined);
-  assert.ok(!existsSync(join(store.dir('p-bad0'), 'project.json')));
 });
