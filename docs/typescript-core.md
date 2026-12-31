@@ -67,6 +67,11 @@ record nor deletes it. Restore the file and the project is back at the next read
 messages are set again at the next change to one or the next start. While a project cannot be
 read, no chief is created, since that project may be the chief.
 
+A record damaged while the project's work goes on is not saved over either. The record in memory
+goes to `project.unsaved-<time>.json` beside it, and the project stops: turns under way end and are
+saved there too, and none starts. The list names that file. Put a copy of it, or a backup, in place
+of `project.json`, then Resume. Argus never deletes the file it made.
+
 ## Roles and letters
 
 A hand-off is a letter and its addressee. Every turn ends with `{ "to": ..., "letter": ... }` as

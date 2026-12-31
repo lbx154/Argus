@@ -200,6 +200,8 @@ export const argusHome = (): string => resolve(process.env.ARGUS_HOME || join(ho
 export class Store {
   /** The damage already in the log: a list is read often, and says each once. */
   private readonly logged = new Map<string, string>();
+  /** Where the record of each project goes whose own file was damaged while its work went on. */
+  private readonly beside = new Map<string, string>();
 
   constructor(readonly home = argusHome()) {}
 
@@ -233,7 +235,7 @@ export class Store {
     mkdirSync(project.workdir, { recursive: true });
     try {
       mkdirSync(join(this.dir(id), 'calls'), { recursive: true });
-      this.save(project);
+      this.save(project, true);
     } catch (error) {
       // A full disk, say: a directory without a record would show as a damaged project.
       rmSync(this.dir(id), { recursive: true, force: true });
@@ -265,8 +267,23 @@ export class Store {
     return { ...project, questions: project.questions ?? (question ? [question] : []) };
   }
 
-  save(project: Project): void {
-    writeAtomically(join(this.dir(project.id), 'project.json'), JSON.stringify(project, null, 2) + '\n');
+  /** Replaces the record on disk, unless it was damaged since it was loaded: that file is left as it
+   * is, this record goes to a file of its own beside it, and what happened is returned. */
+  save(project: Project, created = false): string | undefined {
+    const { id } = project;
+    const path = join(this.dir(id), 'project.json');
+    const text = JSON.stringify(project, null, 2) + '\n';
+    if (!created) try { outlast(() => this.load(id)); } catch (cause) {
+      // Each time a file is damaged has its own: the work kept the time before may still be needed.
+      const beside = this.beside.get(id) ?? join(this.dir(id), `project.unsaved-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+      writeAtomically(beside, text);
+      this.beside.set(id, beside);
+      this.log(id, this.damage(id, cause));
+      return `Argus could no longer read ${path} (${reason(cause)}) and left it as it is. The work since is saved in ${beside}.`;
+    }
+    writeAtomically(path, text);
+    this.beside.delete(id);
+    return undefined;
   }
 
   append(id: string, event: FlowEvent): void {
@@ -290,16 +307,23 @@ export class Store {
       } catch (cause) {
         const error = this.damage(id, cause);
         damaged.push({ id, error });
-        if (this.logged.get(id) !== error) process.stderr.write(`${id}: ${error}\n`);
-        this.logged.set(id, error);
+        this.log(id, error);
       }
     }
     return { projects: projects.sort((a, b) => a.created.localeCompare(b.created)), damaged };
   }
 
+  private log(id: string, error: string): void {
+    if (this.logged.get(id) !== error) process.stderr.write(`${id}: ${error}\n`);
+    this.logged.set(id, error);
+  }
+
   /** What the operator is told of a record that `load` could not read. */
   damage(id: string, cause: unknown): string {
-    return `Argus cannot read this project's record, ${join(this.dir(id), 'project.json')}: ${cause instanceof Error ? cause.message : String(cause)}. It has changed nothing there. Restore the file to use the project again.`;
+    let kept: string | undefined;
+    try { kept = readdirSync(this.dir(id)).filter(name => /^project\.unsaved-.*\.json$/.test(name)).sort().at(-1); } catch { /* the directory cannot be read either */ }
+    return `Argus cannot read this project's record, ${join(this.dir(id), 'project.json')}: ${reason(cause)}. It has changed nothing there. Restore the file to use the project again.`
+      + (kept ? ` The team's work that Argus would not save over a damaged file is in ${join(this.dir(id), kept)}. Put a copy of it in place of project.json to go on from there.` : '');
   }
 }
 
@@ -342,11 +366,16 @@ export function writeAtomically(path: string, text: string): void {
   replace(temp, path);
 }
 
-/** Rename `from` over `to`. Windows refuses while another program (a virus scanner, an indexer)
- * has `to` open, which lasts a moment: it is tried again for up to two seconds. */
-function replace(from: string, to: string): void {
+/** Rename `from` over `to`. */
+const replace = (from: string, to: string): void => outlast(() => renameSync(from, to));
+
+const reason = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+/** Windows refuses a file while another program (a virus scanner, an indexer) has it open, which
+ * lasts a moment: `act` is tried again for up to two seconds. */
+function outlast<T>(act: () => T): T {
   for (let waited = 0; ; waited += 20) {
-    try { renameSync(from, to); return; } catch (error) {
+    try { return act(); } catch (error) {
       const busy = ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '');
       if (process.platform !== 'win32' || !busy || waited >= 2_000) throw error;
       Atomics.wait(pause, 0, 0, 20);

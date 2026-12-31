@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import type { ProjectRow } from '@argus/contracts';
 import type { AgentRequest, CallAgent } from '../src/types.js';
 import { Store } from '../src/store.js';
+import { Flow } from '../src/flow.js';
 import { instructions } from '../src/prompts.js';
 import { serve, type Served } from '../src/serve/index.js';
 
@@ -62,6 +64,73 @@ test('a project that could not be saved leaves no directory behind', t => {
   t.mock.method(store, 'save', () => { throw new Error('ENOSPC'); });
   assert.throws(() => make('New'), /ENOSPC/);
   assert.deepEqual(readdirSync(join(home, 'projects')), []);
+});
+
+for (const [what, spoil] of [
+  ['torn', (path: string) => writeFileSync(path, TORN)],
+  ['gone', (path: string) => rmSync(path)],
+] as const) test(`a record ${what} while the team works is not saved over: the turn is kept beside it and the team stops till Resume`, async t => {
+  const { store, make, log, clean } = setup(t);
+  t.after(clean);
+  const { id } = make('');
+  const path = join(store.dir(id), 'project.json');
+  const roles: string[] = [];
+  let broken = false;
+  const callAgent: CallAgent = async request => {
+    roles.push(request.role);
+    // The Engineer hands its work to the Reviewer; the record is damaged during that turn.
+    if (request.role === 'engineer' && !broken) { broken = true; spoil(path); }
+    const to = request.role === 'manager' ? roles.length === 1 ? 'engineer' : 'operator' : request.role === 'engineer' ? 'reviewer' : 'manager';
+    return { callId: 'c', threadId: `${request.role}-thread`, completed: true, error: null, handoff: { form: request.form, to, letters: [`From the ${request.role}.`] }, model: null, usage: null, ms: 1 };
+  };
+  const files = () => readdirSync(store.dir(id)).filter(name => name.startsWith('project.'));
+  const flow = new Flow(store, callAgent);
+  await flow.say(id, 'Do it');
+  await flow.settled(id);
+  await wait(50);
+
+  // The damaged file is as it was, and no turn followed the one under way.
+  if (what === 'torn') assert.equal(readFileSync(path, 'utf8'), TORN);
+  assert.deepEqual(roles, ['manager', 'engineer']);
+  const kept = files().filter(name => name !== 'project.json');
+  assert.deepEqual(files().length, what === 'torn' ? 2 : 1);
+  assert.match(kept[0]!, /^project\.unsaved-.*\.json$/);
+  // The operator is told, with where the work is; the log says it once.
+  const [damaged] = store.scan().damaged;
+  assert.ok(damaged!.error.includes(join(store.dir(id), kept[0]!)), damaged!.error);
+  assert.equal(log.text.split('Argus cannot read').length, 2, log.text);
+  const statuses = readFileSync(join(store.dir(id), 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(event => event.type === 'status');
+  assert.deepEqual(statuses.map(event => event.status), ['working', 'stopped']);
+
+  // The copy holds the Engineer's turn: in place of the record, the work goes on from there.
+  copyFileSync(join(store.dir(id), kept[0]!), path);
+  const restored = store.load(id);
+  assert.equal(restored.status, 'stopped');
+  assert.match(restored.error!, /could no longer read .*project\.json.*then Resume/);
+  assert.equal(restored.tasks[0]!.holder, 'reviewer');
+  assert.equal(restored.tasks[0]!.note!.text, 'From the engineer.');
+  const again = new Flow(store, callAgent);
+  again.resume(id);
+  const done = await again.settled(id);
+  assert.deepEqual(roles, ['manager', 'engineer', 'reviewer', 'manager']);
+  assert.deepEqual([done.status, done.error, done.tasks[0]!.status], ['idle', null, 'closed']);
+  assert.equal(store.load(id).status, 'idle');
+  assert.deepEqual(files().sort(), [...kept, 'project.json'].sort());
+});
+
+test('a second damage does not replace the work kept from the first', async t => {
+  const { store, make, clean } = setup(t);
+  t.after(clean);
+  const project = make('First');
+  const path = join(store.dir(project.id), 'project.json');
+  const damage = (request: string) => { writeFileSync(path, TORN); store.save({ ...project, request }); };
+  damage('First work');
+  writeFileSync(path, JSON.stringify(project));
+  assert.equal(store.save(project), undefined);
+  await wait(5);
+  damage('Second work');
+  const kept = readdirSync(store.dir(project.id)).filter(name => name.startsWith('project.unsaved-')).sort();
+  assert.deepEqual(kept.map(name => JSON.parse(readFileSync(join(store.dir(project.id), name), 'utf8')).request), ['First work', 'Second work']);
 });
 
 /** A server over that state root, with a chief that hears when work rests and a project named Good. */
@@ -129,4 +198,19 @@ test('the server starts with projects whose record cannot be read, shows what is
   // A restored record is a project again, with no restart.
   writeFileSync(join(store.dir('p-bad1'), 'project.json'), JSON.stringify({ ...good, id: 'p-bad1' }));
   assert.equal((await rows()).find(row => row.id === 'p-bad1')!.unreadable, undefined);
+});
+
+test('a status whose save finds the record damaged is recorded once, with why the work stopped', async t => {
+  const { store, make, clean } = setup(t);
+  t.after(clean);
+  const { id } = make('');
+  const flow = new Flow(store, async request => ({ callId: 'c', threadId: 't', completed: true, error: null, handoff: { form: request.form, to: 'operator', letters: ['Hello.'] }, model: null, usage: null, ms: 1 }));
+  await flow.say(id, 'Hi');
+  const project = await flow.settled(id);
+  writeFileSync(join(store.dir(id), 'project.json'), TORN);
+  flow.stop(id);
+  assert.equal(project.status, 'stopped');
+  const events = readFileSync(join(store.dir(id), 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(event => event.type === 'status');
+  assert.equal(events.length, 1);
+  assert.match(events[0].error, /could no longer read/);
 });
