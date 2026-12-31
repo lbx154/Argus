@@ -22,6 +22,7 @@ import { changed, keep, titleOf, under } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
 import { Progress } from './progress.js';
+import { addCall, nothingSpent, type Spending } from './spending.js';
 import { PROGRESS_BRANCH, publish } from './publish.js';
 import { closeLetterbox, letterbox } from './letters.js';
 import { keepLibrary } from './libraryHistory.js';
@@ -59,7 +60,9 @@ export interface FlowOptions {
   gitCredentialHelper?: string;
   /** The Manager looks at how the team works, not only at what it has done: this long after its last such look
    * (or since the work began), or once this many more dollars are spent, Argus gives it its own measures of the
-   * work (the pace, what Reviewers sent back, what the operator said) and asks what should change. Unset, never. */
+   * work (the pace, what Reviewers sent back, what the operator said) and asks what should change. Unset, never.
+   * Only known dollars count: calls Argus cannot price bring the look by spending late, or never when none can
+   * be priced, and then `reviewEveryMs` alone brings it. */
   reviewEveryMs?: number;
   reviewEveryUsd?: number;
   /** A server must run even a delayed look under the project's current owner. */
@@ -69,7 +72,7 @@ export interface FlowOptions {
 /** What Argus gathers for the Manager's next look at how the team works. */
 interface Watch {
   since: number;
-  spent: number;
+  spent: Spending;
   sentBack: string[];
   operator: string[];
   closed: string[];
@@ -196,7 +199,7 @@ export class Flow {
   private watchOf(project: Project): Watch {
     let watch = this.watching.get(project.id);
     if (!watch) {
-      watch = { since: Date.now(), spent: 0, sentBack: [], operator: [], closed: [] };
+      watch = { since: Date.now(), spent: nothingSpent(), sentBack: [], operator: [], closed: [] };
       this.watching.set(project.id, watch);
     }
     const every = this.options.reviewEveryMs;
@@ -238,7 +241,7 @@ export class Flow {
     }
     if (project.status !== 'working' && !(event.type === 'message' && event.from === 'operator')) return;
     const watch = this.watchOf(project);
-    if (event.type === 'call.end') watch.spent += event.usage?.cost_usd ?? 0;
+    if (event.type === 'call.end') addCall(watch.spent, event);
     else if (event.type === 'handoff' && event.role === 'reviewer' && event.to === 'engineer') watch.sentBack.push(`${event.task ? `${event.task}: ` : ''}${firstLine(event.letter)}`);
     else if (event.type === 'message' && event.from === 'operator') watch.operator.push(firstLine(event.text));
     else if (event.type === 'task.closed') watch.closed.push(event.task);
@@ -253,7 +256,7 @@ export class Flow {
         seen.tasks.add(event.task);
       }
     }
-    if (reviewEveryUsd !== undefined && watch.spent >= reviewEveryUsd && this.going(project)) this.review(project, watch);
+    if (reviewEveryUsd !== undefined && watch.spent.usd >= reviewEveryUsd && this.going(project)) this.review(project, watch);
   }
 
   /** The Manager's look at how the team works: Argus's measures since the last one go to it, and new ones begin. */

@@ -8,7 +8,7 @@ import { useI18n } from '../i18n';
 import { currentWorkStatus, workStatusLabel } from '../lib/workStatus';
 import { relativizeWorkspacePaths } from '../lib/workspacePaths';
 import { clockOf } from '../lib/format';
-import { SPEND_ESTIMATE_HINT, spendEstimateLabel } from '../lib/projectOverview';
+import { SPEND_ESTIMATE_HINT, spendEstimateLabel, unpricedCalls } from '../lib/projectOverview';
 import { shownName } from '../lib/daily';
 
 export type ThemeMode = 'light' | 'dark';
@@ -67,7 +67,7 @@ export function TopBar({
   const phase = teamPhase(work);
   const statusWords = workStatusLabel(work, locale);
   const activityAt = work.activityAt ?? snap.session.last_active;
-  const spendLabel = spendEstimateLabel({ spendUsd: snap.spend_usd ?? null, spendStatus: snap.spend_status }, locale === 'zh-CN', true);
+  const spendLabel = spendEstimateLabel({ spendUsd: snap.spend_usd ?? null, spendStatus: snap.spend_status, unpricedCalls: unpricedCalls(snap.usage_summary) }, locale === 'zh-CN', true);
   const healthTitle = snapshotStale
     ? t('common.stale')
     : streamOk

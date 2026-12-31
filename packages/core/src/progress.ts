@@ -6,18 +6,19 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { addCall, costWords, nothingSpent, type Spending } from './spending.js';
 import { writeAtomically, type FlowEvent, type Project, type Store } from './store.js';
 import { isCheckout } from './worktrees.js';
 
 type Dated = FlowEvent & { ts: string };
 
 interface Board {
-  spent: number;
+  spent: Spending;
   opened: Map<string, string>;
   started: Map<string, string>;
   closed: Map<string, string>;
   worktreeWarnings: Map<string, string>;
-  cost: Map<string, number>;
+  cost: Map<string, Spending>;
   /** Each role's (on each task) last letter: when, and its first line. */
   said: Map<string, { at: string; to: string[]; text: string }>;
   /** The operator's language, as their latest words are written: the page is in it. */
@@ -52,9 +53,12 @@ function take(board: Board, event: Dated): void {
   if (event.type === 'message' && event.from === 'operator') board.zh = CJK.test(event.text);
   if (event.type === 'call.start' && event.task && !board.started.has(event.task)) board.started.set(event.task, event.ts);
   else if (event.type === 'call.end') {
-    const cost = event.usage?.cost_usd ?? 0;
-    board.spent += cost;
-    if (event.task) board.cost.set(event.task, (board.cost.get(event.task) ?? 0) + cost);
+    addCall(board.spent, event);
+    if (event.task) {
+      const cost = board.cost.get(event.task) ?? nothingSpent();
+      addCall(cost, event);
+      board.cost.set(event.task, cost);
+    }
   }
   else if (event.type === 'task.added') board.opened.set(event.task.id, event.ts);
   else if (event.type === 'task.closed') {
@@ -92,7 +96,8 @@ async function sizeOf(dir: string): Promise<number> {
 const size = (bytes: number): string => bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(1)} GiB` : `${Math.max(1, Math.round(bytes / 2 ** 20))} MiB`;
 
 function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<string, number>): string {
-  const words = WORDS[board.zh ? 'zh' : 'en'];
+  const language = board.zh ? 'zh' : 'en';
+  const words = WORDS[language];
   const name = (who: string): string => { const [role, task] = who.split(' '); return `${words.roles[role as keyof typeof words.roles] ?? role}${task ? ` ${task}` : ''}`; };
   const cell = (text: string): string => text.replace(/\|/g, '\\|');
   const openIds = new Set(project.tasks.filter(task => task.status === 'open').map(task => task.id));
@@ -104,7 +109,7 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     const closed = board.closed.get(task.id);
     const ended = !task.claim ? words.closed : task.status === 'closed' ? words.established : words.unestablished;
     const state = task.status !== 'open' ? ended : waits.length ? words.waiting(waits.join(', ')) : words.open(words.roles[task.holder]);
-    return `| ${task.id} | ${cell(line(cleanTitle(task)))} | ${state} | ${started ? hours(started, closed ?? now, words) : ''} | $${(board.cost.get(task.id) ?? 0).toFixed(1)} | ${cell(task.note ? line(task.note.text) : '')} |`;
+    return `| ${task.id} | ${cell(line(cleanTitle(task)))} | ${state} | ${started ? hours(started, closed ?? now, words) : ''} | ${costWords(board.cost.get(task.id) ?? nothingSpent(), 1, language)} | ${cell(task.note ? line(task.note.text) : '')} |`;
   };
   const open = project.tasks.filter(task => task.status === 'open');
   const closed = project.tasks.filter(task => task.status !== 'open').reverse().slice(0, 20);
@@ -124,7 +129,7 @@ function render(project: Project, board: Board, now: string, sizes: ReadonlyMap<
     '',
     // A request may open with a label ("Short goal:"); the first line that says something stands for it.
     `${words.request}: ${line(project.request.split('\n').find(text => text.trim() && !text.trim().endsWith(':')) ?? '')}`,
-    `${words.spent}: $${board.spent.toFixed(1)}`,
+    `${words.spent}: ${costWords(board.spent, 1, language)}`,
     '',
     `## ${words.tasks}`,
     '',
@@ -195,7 +200,7 @@ export class Progress {
 
   /** The record so far, this event included; a step changes nothing here, and a line cut short is skipped. */
   private read({ id, request }: Project): Board {
-    const board: Board = { spent: 0, opened: new Map(), started: new Map(), closed: new Map(), worktreeWarnings: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
+    const board: Board = { spent: nothingSpent(), opened: new Map(), started: new Map(), closed: new Map(), worktreeWarnings: new Map(), cost: new Map(), said: new Map(), zh: CJK.test(request) };
     let text = '';
     try { text = readFileSync(join(this.store.dir(id), 'events.jsonl'), 'utf8'); } catch { return board; }
     for (const entry of text.split('\n')) {

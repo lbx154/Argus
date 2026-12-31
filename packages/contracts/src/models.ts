@@ -211,6 +211,8 @@ export interface ProjectRow {
   /** Same recorded-call summary as the snapshot; excludes calls still running. */
   spend_usd?: number | null;
   spend_status?: Snapshot['spend_status'];
+  /** How many of those calls have no known cost, or only part of one. */
+  spend_unpriced_calls?: number;
   id: string;
   label: string;
   display_name?: string;

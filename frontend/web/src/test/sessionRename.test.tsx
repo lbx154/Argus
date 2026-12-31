@@ -96,6 +96,13 @@ describe('session rename', () => {
       expect(markup).not.toContain('No spend yet');
       expect(markup).toContain('40 model calls');
     }
+    const mixed = (spend_usd: number | null, unpriced_calls: number) => renderToStaticMarkup(
+      <DaemonManageModal open sid={sid} name="Original name" alive={false} busy={false}
+        onClose={() => undefined} onRename={async () => true} onDelete={async () => true}
+        snapshot={{ ...snapshot(), spend_usd, spend_status: 'unpriced', usage_summary: { call_count: 40, unpriced_calls, partial_calls: 0 } } as unknown as Snapshot} />,
+    );
+    expect(mixed(12, 3)).toContain('Est. ≥$12.0 (API prices) (3 unpriced)');
+    expect(mixed(null, 40)).toContain('Unpriced (40 calls)');
   });
 
   it('leaves run controls in the header and permits deletion once nothing runs', () => {

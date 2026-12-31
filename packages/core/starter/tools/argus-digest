@@ -51,6 +51,13 @@ def short(text, n):
     return text if n <= 0 or len(text) <= n else text[:n] + '…'
 
 
+def money(usd, unpriced, calls):
+    """The cost, a plain amount only when every call has one."""
+    if not unpriced:
+        return f'${usd:.2f}'
+    return f'未知（{calls} 次调用都无法定价）' if unpriced == calls else f'至少 ${usd:.2f}（{calls} 次调用中有 {unpriced} 次无法定价）'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('place', nargs='?', default=os.environ.get('ARGUS_HOME', str(Path.home() / '.argus')))
@@ -79,15 +86,18 @@ def main():
         return
 
     # Cost, calls, running now, parallelism.
-    cost = collections.Counter(); calls = collections.Counter(); open_calls = {}
+    cost = collections.Counter(); ran = collections.Counter(); unpriced = collections.Counter(); calls = collections.Counter(); open_calls = {}
     spans = []  # (start, end)
     for e in events:
         key = (e.get('role'), e.get('task'))
         if e['type'] == 'call.start':
             open_calls[key] = ts(e)
         elif e['type'] == 'call.end':
-            c = (e.get('usage') or {}).get('cost_usd', 0) or 0
-            cost[e.get('task') or e.get('role')] += c
+            # A call with no id never ran. One with no price, or that reported nothing, cost what nobody knows.
+            if e.get('callId') != '':
+                c = (e.get('usage') or {}).get('cost_usd')
+                of = e.get('task') or e.get('role')
+                cost[of] += c or 0; ran[of] += 1; unpriced[of] += c is None
             calls[e.get('role')] += 1
             start = open_calls.pop(key, None)
             if start is not None:
@@ -95,7 +105,7 @@ def main():
     running = {k: v for k, v in open_calls.items()}
     for start in running.values():
         spans.append((start, now))
-    total = sum(cost.values())
+    total, missing, made = sum(cost.values()), sum(unpriced.values()), sum(ran.values())
 
     # Busy time and how much of it had two or more calls going.
     marks = sorted([(s, 1) for s, _ in spans] + [(e, -1) for _, e in spans])
@@ -143,7 +153,7 @@ def main():
     phase_file = Path(meta.get('workdir', '')) / '.system-proof' / 'phase'
     phase = phase_file.read_text().strip() if phase_file.is_file() else None
 
-    numbers = {'project': proj.name, 'status': meta.get('status'), 'phase': phase, 'cost_usd': round(total, 2),
+    numbers = {'project': proj.name, 'status': meta.get('status'), 'phase': phase, 'cost_usd': None if missing and missing == made else round(total, 2), 'unpriced_calls': missing,
                'calls': dict(calls), 'elapsed_s': int(last_t - first), 'active_s': int(active),
                'parallel_share': round(multi / busy, 3) if busy else 0, 'peak_calls': peak,
                'tasks': len(tasks), 'tasks_open': sum(1 for t in tasks.values() if not t['closed']),
@@ -160,7 +170,7 @@ def main():
     now_line = '、'.join(f'{r}{"/" + t if t else ""}（{hm(now - s)}）' for (r, t), s in running.items()) or '无'
     print(f"\n状态   {state}；正在跑：{now_line}" + (f'；已经 {hm(quiet)} 没动静' if quiet > 120 else ''))
     print(f"时间   {clock(first)} → {clock(last_t)}（本机时间），共 {hm(last_t - first)}，实际在干活约 {hm(active)}")
-    print(f"花费   ${total:.2f}，{sum(calls.values())} 次调用（" + '，'.join(f'{r} {n}' for r, n in calls.most_common()) + '）')
+    print(f"花费   {money(total, missing, made)}，{sum(calls.values())} 次调用（" + '，'.join(f'{r} {n}' for r, n in calls.most_common()) + '）')
     if busy:
         print(f"并行   {multi / busy:.0%} 的忙碌时间里有两个以上调用同时在跑；最多同时 {peak} 个")
 
@@ -172,7 +182,7 @@ def main():
             end = t['closed'] or now
             st = '已关' if t['closed'] else f"在 {holders.get(tid, {}).get('holder', '?')} 手上"
             extra = f"，退回 {t['backs']} 次" if t['backs'] else ''
-            print(f"{tid:>4}  {st:<14} {hm(end - t['opened']):>7}  ${cost.get(tid, 0):6.2f}  审 {t['reviews']} 次{extra}  {short(t['title'], 90)}")
+            print(f"{tid:>4}  {st:<14} {hm(end - t['opened']):>7}  {money(cost[tid], unpriced[tid], ran[tid]):>7}  审 {t['reviews']} 次{extra}  {short(t['title'], 90)}")
 
     if to_operator:
         print('\n## 写给你的信（最近 3 封）')

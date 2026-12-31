@@ -11,7 +11,7 @@ import { Store, type FlowEvent, type Project, type Question } from '../src/store
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
 import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace, webEvents } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
-import { packsHome, refusedPrompt, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
+import { packsHome, refusedPrompt, reviewLetter, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
 import { makeWorktree } from '../src/worktrees.js';
@@ -445,14 +445,43 @@ test('PROGRESS.md says where the work stands, rebuilt from the record: each task
   ]);
   await say(flow, id, 'Make me a CSV summary tool');
   const progress = readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8');
-  assert.match(progress, /^# Where the work stands\n\nRebuilt by Argus from its record at [\d-]+ [\d:]+ UTC; nobody edits it\.\n\nRequest: the request\nSpent: \$0\.0\n/);
-  assert.match(progress, /\n\| t1 \| Build the CSV summary tool\. \| closed \| \d+ min \| \$0\.0 \| Accepted: the totals match the data\. \|\n/);
+  assert.match(progress, /^# Where the work stands\n\nRebuilt by Argus from its record at [\d-]+ [\d:]+ UTC; nobody edits it\.\n\nRequest: the request\nSpent: not known \(none of 4 calls could be priced\)\n/);
+  assert.match(progress, /\n\| t1 \| Build the CSV summary tool\. \| closed \| \d+ min \| not known \(none of 2 calls could be priced\) \| Accepted: the totals match the data\. \|\n/);
   assert.match(progress, /\n- [\d-]+ [\d:]+ Manager, to operator: summary\.py prints the totals; checked against data\.csv\.\n/);
   assert.match(progress, /\n- [\d-]+ [\d:]+ Engineer t1, to Reviewer: summary\.py added; run python summary\.py data\.csv\n/);
   // A process that starts afresh rebuilds it from the record alone.
   const again = new Flow(store, agent([]).callAgent);
   (again as unknown as { record(project: Project, event: FlowEvent): void }).record(store.load(id), { type: 'status', status: 'idle' });
   assert.equal(readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8').replace(/at [\d-]+ [\d:]+ UTC/, ''), progress.replace(/at [\d-]+ [\d:]+ UTC/, ''));
+});
+
+/** The scripted agent, each call costing what `cost` says: dollars, null for a model with no price, undefined for a turn that reported nothing. */
+const costing = (scripted: CallAgent, cost: (request: AgentRequest) => number | null | undefined): CallAgent => async request => {
+  const result = await scripted(request);
+  const cost_usd = cost(request);
+  return { ...result, usage: cost_usd === undefined ? null : { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, cost_usd } };
+};
+
+for (const zh of [false, true]) test(`PROGRESS.md never counts a call it cannot price as free (${zh ? 'Chinese' : 'English'})`, async t => {
+  const { store, id } = await setup(t, []);
+  const { callAgent } = agent([
+    toEngineer,
+    { role: 'engineer', to: 'reviewer', letter: 'Delivered.' },
+    { role: 'reviewer', to: 'manager', letter: 'Accepted.' },
+    report,
+  ]);
+  // The Engineer's model has no price, the Reviewer's turn reported nothing, the Manager's two are priced.
+  const flow = new Flow(store, costing(callAgent, ({ role }) => role === 'engineer' ? null : role === 'reviewer' ? undefined : 0.75));
+  await say(flow, id, zh ? '写一个汇总工具' : 'Make me a CSV summary tool');
+  const page = () => readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8');
+  assert.match(page(), zh ? /\n已花费: 至少 \$1\.5（4 次调用中有 2 次无法定价）\n/ : /\nSpent: at least \$1\.5 \(2 of 4 calls could not be priced\)\n/);
+  assert.match(page(), zh ? /\| 未知（2 次调用都无法定价） \|/ : /\| not known \(none of 2 calls could be priced\) \|/);
+  // A call that never ran spent nothing, and one priced at zero is known to be free.
+  const record = (event: FlowEvent) => (flow as unknown as { record(project: Project, event: FlowEvent): void }).record(store.load(id), event);
+  const ended = { type: 'call.end', role: 'manager', threadId: null, completed: false, error: 'x', model: null } as const;
+  record({ ...ended, callId: '', usage: null, ms: 0 });
+  record({ ...ended, callId: 'free', usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 }, ms: 5 });
+  assert.match(page(), zh ? /至少 \$1\.5（5 次调用中有 2 次无法定价）/ : /at least \$1\.5 \(2 of 5 calls could not be priced\)/);
 });
 
 test("the Reviewer is given the candidate as Argus froze it: the task's change, uncommitted files included", async t => {
@@ -478,7 +507,7 @@ test("PROGRESS.md speaks the operator's language: the page's own words follow th
   const { store, flow, id } = await setup(t, [{ role: 'manager', to: 'operator', letter: '42' }]);
   await say(flow, id, '六乘七是多少？');
   const progress = readFileSync(join(store.dir(id), 'PROGRESS.md'), 'utf8');
-  assert.match(progress, /^# 工作进展\n\nArgus 根据记录于 [\d-]+ [\d:]+ UTC 重建，没有人手工编辑。\n\n请求: the request\n已花费: \$0\.0\n\n## 任务\n\n\| 任务 \| 标题 \| 状态 \| 已跑 \| 花费 \| 最后一句 \|/);
+  assert.match(progress, /^# 工作进展\n\nArgus 根据记录于 [\d-]+ [\d:]+ UTC 重建，没有人手工编辑。\n\n请求: the request\n已花费: 未知（1 次调用都无法定价）\n\n## 任务\n\n\| 任务 \| 标题 \| 状态 \| 已跑 \| 花费 \| 最后一句 \|/);
   assert.match(progress, /\n- [\d-]+ [\d:]+ 经理, 给 操作者: 42\n/);
 });
 
@@ -3016,6 +3045,40 @@ test('once the work has spent the set amount, the Manager gets Argus\'s own meas
     { role: 'engineer', to: 'planner', letter: 'Summed.' }, noted, { role: 'planner', to: 'manager', letter: 'Done.' }, report]);
   await say(plain.flow, plain.id, 'Sum the columns');
   assert.ok(!plain.requests.some(request => request.prompt.startsWith('From Argus: a look at how the team works')));
+});
+
+test('calls without a price bring no look by spending, and the look says what it does not know', async t => {
+  const script = (): Step[] => [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letter: 'Sum the columns of data.csv' },
+    { role: 'engineer', to: 'reviewer', letter: 'Delivered.' },
+    { role: 'reviewer', to: 'planner', letter: 'Accepted.' },
+    noted, noted,
+    { role: 'planner', to: 'manager', letter: 'Done.' },
+    report,
+  ];
+  const run = async (cost: (request: AgentRequest) => number | null | undefined) => {
+    const { store, id } = await setup(t, []);
+    const { callAgent, requests } = agent(script());
+    await say(new Flow(store, costing(callAgent, cost), { reviewEveryUsd: 2.5 }), id, 'Sum the columns');
+    return requests.filter(request => request.prompt.startsWith('From Argus: a look at how the team works')).map(request => request.prompt);
+  };
+  // However many calls are made, dollars nobody knows never add up to the set amount.
+  assert.deepEqual(await run(() => null), []);
+  assert.deepEqual(await run(() => undefined), []);
+  // Measured from the start of the work: the Planner's call has no price, the Engineer's costs $3 and brings the look.
+  const [look, ...more] = await run(({ role }) => role === 'engineer' ? 3 : role === 'reviewer' ? 0 : null);
+  assert.equal(more.length, 0);
+  assert.match(look!, /^From Argus: a look at how the team works, \d+\.\d h and at least \$3\.00 \(1 of 2 calls could not be priced\) since the last one/);
+  assert.match(look!, /Calls without a price do not count towards the amount that brings this look/);
+});
+
+test('the look at how the team works says its cost is not known when no call had a price', () => {
+  const measures = { hours: 2, pace: '', sentBack: [], operator: [], closed: [] };
+  assert.match(reviewLetter({ ...measures, spent: { usd: 0, calls: 7, unpriced: 7 } }), /, 2\.0 h and a cost not known \(none of 7 calls could be priced\) since the last one/);
+  const priced = reviewLetter({ ...measures, spent: { usd: 0, calls: 7, unpriced: 0 } });
+  assert.match(priced, /, 2\.0 h and \$0\.00 since the last one/);
+  assert.doesNotMatch(priced, /without a price/);
 });
 
 test('the Manager\'s look at the team names the commands several tasks keep typing and the wiki pages too long to read', async t => {

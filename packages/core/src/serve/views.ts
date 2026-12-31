@@ -10,6 +10,7 @@ import {
 import { summarizeUsage } from '@argus/runtime';
 import { firstLine, openTasks } from '../flow.js';
 import { NAMES } from '../prompts.js';
+import { callRan } from '../spending.js';
 import { ManagerInputs } from '../inputs.js';
 import { asker, effortOf, modelOf, type Damaged, type FlowEvent, type Project, type Question, type Store, type Task } from '../store.js';
 import { ROLES, type Backend, type Role, type Step } from '../types.js';
@@ -235,14 +236,19 @@ export function follow(store: Store, id: string): () => EventMsg[] {
   };
 }
 
-interface UsageLines { rows: Record<string, unknown>[]; damaged?: true }
+interface UsageLines {
+  rows: Record<string, unknown>[];
+  /** Calls that ran and reported no usage, so have no row in usage.jsonl: their cost is not known. */
+  unreported?: Record<string, unknown>[];
+  damaged?: true;
+}
 
-function usage({ rows, damaged }: UsageLines, calls: Live['calls'] = [], now = 0): ProjectUsageSummary {
+function usage({ rows, unreported = [], damaged }: UsageLines, calls: Live['calls'] = [], now = 0): ProjectUsageSummary {
   const grouped = { by_role: new Map<string | null, UsageSummaryRecord[]>(), by_model: new Map<string | null, UsageSummaryRecord[]>(), by_date: new Map<string | null, UsageSummaryRecord[]>() };
   const intervals: Array<[number, number]> = [];
   const totals = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, cost_usd: 0 };
   let missing = 0;
-  const records = rows.map(row => {
+  const records = [...rows, ...unreported].map(row => {
     // A damaged field in one receipt must not hide other projects, or lose a valid price.
     const tokens = isJsonObject(row.tokens) ? row.tokens : {};
     let partial = row.tokens != null && !isJsonObject(row.tokens);
@@ -489,7 +495,10 @@ export function readRecord(store: Store, id: string): Reading {
   reading.usage.rows.push(...spent.rows);
   const damaged = spent.damaged || rows.some(row => row.type === 'usage.failed' || row.type === 'call.end' && row.usageWriteFailed);
   if (damaged) reading.usage.damaged = true;
-  if (spent.rows.length || damaged) reading.usage.summary = usage(reading.usage);
+  const unreported = (rows as unknown as Recorded[]).flatMap(event => event.type === 'call.end' && callRan(event) && !event.usage
+    ? [{ ts: seconds(event.ts), callId: event.callId, role: event.role, model: event.model, ms: event.ms }] : []);
+  (reading.usage.unreported ??= []).push(...unreported);
+  if (spent.rows.length || unreported.length || damaged) reading.usage.summary = usage(reading.usage);
   reading.usage.end = spent.end;
   readings.set(path, reading);
   return reading;
@@ -631,6 +640,7 @@ export function projectRow(store: Store, project: Project, live: Live): ProjectR
     work_status: projectStatus(project, live, reading.activityAt),
     last_message: project.progressHold ?? (project.status === 'failed' ? project.error ?? '' : reading.lastReply),
     spend_usd: summary.cost_usd, spend_status: summary.pricing_status as NonNullable<ProjectRow['spend_status']>,
+    spend_unpriced_calls: summary.unpriced_calls + summary.partial_calls,
     ...project.chief ? { chief: true } : {}, repeat: project.repeat ?? null, every: project.every ?? null, on_rest: project.onRest ?? null,
   };
 }

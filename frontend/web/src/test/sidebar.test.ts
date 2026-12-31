@@ -93,6 +93,9 @@ describe('Sidebar session identity and health', () => {
     expect(projectSpendTotal([priced, unknown])).toEqual({ spendUsd: 1.25, spendStatus: 'partial' });
     expect(spendEstimateLabel(projectSpendTotal([priced, unknown]), false, true)).toBe('≥$1.25');
     expect(spendEstimateLabel(projectSpendTotal([unknown]), false, true)).toBe('Unpriced');
+    // The total says how many calls it leaves out.
+    expect(projectSpendTotal([priced, { ...unknown, spend_unpriced_calls: 7 }])).toEqual({ spendUsd: 1.25, spendStatus: 'partial', unpricedCalls: 7 });
+    expect(sidebarMarkup([priced, { ...unknown, spend_unpriced_calls: 7 }])).toContain('≥$1.25 (7 unpriced)');
     expect(projectSpendTotal([{ ...rows[0], spend_usd: null, spend_status: 'empty' }])).toEqual({ spendUsd: null, spendStatus: 'empty' });
     expect(projectSpendTotal([{ ...rows[0], spend_usd: 0, spend_status: 'priced' }, unknown])).toEqual({ spendUsd: null, spendStatus: 'partial' });
     expect(sidebarMarkup([{ ...rows[0], spend_usd: 0, spend_status: 'priced' }, unknown])).toContain('Unpriced');

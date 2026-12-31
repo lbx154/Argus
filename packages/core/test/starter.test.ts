@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seed, STARTER } from '../src/starter.js';
@@ -63,4 +64,29 @@ test('the starter library Argus ships holds skills, wiki pages listed in its ind
   // Written for any operator: no path of the machine it was made on.
   const files = readdirSync(STARTER, { withFileTypes: true, recursive: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
   for (const file of files) assert.doesNotMatch(readFileSync(file, 'utf8'), /\/fastdata\/|\/home\/v-boxiuli/, file);
+});
+
+test('the digest says which costs it does not know, in both of its copies', { skip: process.platform === 'win32' }, t => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'argus-digest-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const place = join(dir, 'projects', 'p-1');
+  mkdirSync(place, { recursive: true });
+  writeFileSync(join(place, 'project.json'), '{}');
+  const end = (task: string, callId: string, usage: unknown) => ({ ts: '2026-12-01T10:00:00.000Z', type: 'call.end', role: 'engineer', task, callId, usage, ms: callId ? 5 : 0 });
+  const added = (id: string) => ({ ts: '2026-12-01T09:00:00.000Z', type: 'task.added', task: { id, title: id } });
+  const write = (...events: unknown[]) => writeFileSync(join(place, 'events.jsonl'), events.map(event => `${JSON.stringify(event)}\n`).join(''));
+  for (const script of [join(STARTER, 'tools', 'argus-digest'), join(STARTER, '..', 'skills', 'argus-digest', 'digest.py')]) {
+    const digest = (...args: string[]) => execFileSync('python3', [script, place, ...args], { encoding: 'utf8' });
+    const numbers = () => { const { cost_usd, unpriced_calls } = JSON.parse(digest('--json')); return [cost_usd, unpriced_calls]; };
+    write(added('t1'), added('t2'), end('t1', 'a', { cost_usd: 1.5 }), end('t1', 'b', { cost_usd: null }), end('t2', 'c', null), end('t2', '', null));
+    assert.match(digest(), /花费 {3}至少 \$1\.50（3 次调用中有 2 次无法定价）/);
+    assert.match(digest(), / t1 .*至少 \$1\.50（2 次调用中有 1 次无法定价）/);
+    assert.match(digest(), / t2 .*未知（1 次调用都无法定价）/);
+    assert.deepEqual(numbers(), [1.5, 2]);
+    write(added('t2'), end('t2', 'c', null));
+    assert.deepEqual(numbers(), [null, 1]);
+    write(added('t1'), end('t1', 'a', { cost_usd: 1.5 }));
+    assert.match(digest(), /花费 {3}\$1\.50，/);
+    assert.deepEqual(numbers(), [1.5, 0]);
+  }
 });
