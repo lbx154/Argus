@@ -11,7 +11,7 @@ import { summarizeUsage } from '@argus/runtime';
 import { firstLine, openTasks } from '../flow.js';
 import { NAMES } from '../prompts.js';
 import { ManagerInputs } from '../inputs.js';
-import { asker, effortOf, modelOf, type FlowEvent, type Project, type Question, type Store, type Task } from '../store.js';
+import { asker, effortOf, modelOf, type Damaged, type FlowEvent, type Project, type Question, type Store, type Task } from '../store.js';
 import { ROLES, type Backend, type Role, type Step } from '../types.js';
 
 /** What this process knows of a project's run right now. */
@@ -632,6 +632,19 @@ export function projectRow(store: Store, project: Project, live: Live): ProjectR
     last_message: project.progressHold ?? (project.status === 'failed' ? project.error ?? '' : reading.lastReply),
     spend_usd: summary.cost_usd, spend_status: summary.pricing_status as NonNullable<ProjectRow['spend_status']>,
     ...project.chief ? { chief: true } : {}, repeat: project.repeat ?? null, every: project.every ?? null, on_rest: project.onRest ?? null,
+  };
+}
+
+/** A project whose record cannot be read, as the list shows it: by its id, with what is wrong. */
+export function damagedRow(store: Store, { id, error }: Damaged): ProjectRow {
+  return {
+    id, label: id, display_name: '', workdir: '', unreadable: true,
+    // Its project.json may be missing: its directory says when it last changed.
+    last_active: (statSync(store.dir(id), { throwIfNoEntry: false })?.mtimeMs ?? 0) / 1000,
+    daemon_alive: false, daemon_pid: null, last_message: error,
+    work_status: { state: 'paused', reason: 'not_running', role: '', roles: [], taskId: '', title: '', foreground: false, activityAt: null,
+      label: { 'zh-CN': '项目记录无法读取', en: 'Project record cannot be read' } },
+    spend_usd: null, spend_status: 'partial',
   };
 }
 

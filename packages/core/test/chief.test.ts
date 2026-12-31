@@ -85,8 +85,8 @@ test('the chief is there from the start, one per state root; the operator sets, 
 test('the chief is made once: a second start finds it', async t => {
   const home = await mkdtemp(join(tmpdir(), 'argus-chief-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const first = new Store(home).chief({ backend: 'codex', model: null });
-  assert.equal(new Store(home).chief({ backend: 'claude', model: 'x' }).id, first.id);
+  const first = new Store(home).chief({ backend: 'codex', model: null })!;
+  assert.equal(new Store(home).chief({ backend: 'claude', model: 'x' })?.id, first.id);
   assert.equal(new Store(home).list().filter(project => project.chief).length, 1);
 });
 

@@ -218,6 +218,8 @@ export interface ProjectRow {
   last_active: number;
   daemon_alive: boolean;
   daemon_pid: number | null;
+  /** The project's record cannot be read, and `last_message` says why. The rest of the row is empty. */
+  unreadable?: true;
   /** The operator's chief: the project above the others, which reads every project's record. */
   chief?: boolean;
   /** The message Argus sends the project every day at `at` (HH:MM, UTC); null when none. */

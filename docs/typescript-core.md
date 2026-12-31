@@ -61,6 +61,12 @@ the previous levels cannot be verified, keep the project on hold until they can 
 `project.json` is the only place a fact lives; events record changes and are never folded
 back into state. The work itself stays in the workdir.
 
+A project whose `project.json` is missing or cannot be read holds up no other. The project list
+shows it by its id with the error, which also goes to Argus's log, and Argus neither writes to its
+record nor deletes it. Restore the file and the project is back at the next read; its timed
+messages are set again at the next change to one or the next start. While a project cannot be
+read, no chief is created, since that project may be the chief.
+
 ## Roles and letters
 
 A hand-off is a letter and its addressee. Every turn ends with `{ "to": ..., "letter": ... }` as

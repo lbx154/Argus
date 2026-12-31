@@ -35,6 +35,11 @@ describe('scopedProjects', () => {
     const here = { ...chief, workdir: '/workspace/local' };
     expect(scopedProjects([here, ...rows], [here, rows[0]!]).map(project => project.id)).toEqual(['chief', 'local']);
   });
+
+  it('keeps a project whose record cannot be read in view, as its folder is not known', () => {
+    const damaged: ProjectRow = { ...rows[1]!, id: 'damaged', workdir: '', unreadable: true };
+    expect(scopedProjects([damaged, ...rows], [rows[0]!]).map(project => project.id)).toEqual(['damaged', 'local']);
+  });
 });
 
 describe('recommendedSidebarScope', () => {
