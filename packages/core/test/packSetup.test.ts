@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
-import { forgetFailures, packEnv, packSetups, prepare } from '../src/packSetup.js';
+import { forgetFailures, packEnv, packSetups, prepare, unfinished } from '../src/packSetup.js';
 
 function pack(home: string, root: 'skill-packs' | 'skills', name: string, setup: string, script: string): string {
   const dir = join(home, root, name);
@@ -91,4 +91,34 @@ test('a setup script the store kept without its executable bit runs with the int
   const [ready] = await prepare(home);
   assert.equal(ready!.state, 'ready', readFileSync(ready!.log, 'utf8'));
   assert.deepEqual(packEnv([ready!], '/w', {}), { X: '1' });
+});
+
+test("a pack's at_rest script says what resting work misses, and one that cannot tell counts as unfinished", async t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-pack-rest-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = pack(home, 'skill-packs', 'stages', 'setup/install\nat_rest: rest.py', '#!/bin/sh\nexit 0\n');
+  const script = join(dir, 'rest.py');
+  const missing = () => unfinished(home, '/work', 'Prove it.');
+  writeFileSync(script, 'raise SystemExit("not asked")\n');
+  assert.equal(await missing(), '', 'a pack whose setup has not run is not asked');
+  await prepare(home);
+  writeFileSync(script, 'import json, sys\nprint(json.load(sys.stdin))\nsys.exit(1)\n');
+  assert.equal(await missing(), "The stages pack's check: {'workspace': '/work', 'request': 'Prove it.'}");
+  writeFileSync(script, 'print("a note")\n');
+  assert.equal(await missing(), '');
+  for (const cannot of ['raise SystemExit(1)\n', 'raise ValueError("broken")\n', 'print("half"); raise SystemExit(2)\n']) {
+    writeFileSync(script, cannot);
+    assert.match(await missing(), /^The stages pack's check: it could not tell whether the work is finished\. /);
+  }
+  rmSync(script);
+  assert.match(await missing(), /it could not tell/);
+});
+
+test("an at_rest script outside the pack's own folder is not run", async t => {
+  const home = mkdtempSync(join(tmpdir(), 'argus-pack-rest-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  pack(home, 'skill-packs', 'escape', 'setup/install\nat_rest: ../rest.py', '#!/bin/sh\nexit 0\n');
+  writeFileSync(join(home, 'skill-packs', 'rest.py'), 'print("ran")\nraise SystemExit(1)\n');
+  await prepare(home);
+  assert.equal(await unfinished(home, '/work', 'Prove it.'), '');
 });

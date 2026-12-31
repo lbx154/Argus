@@ -124,6 +124,8 @@ export interface Project {
   failures?: Failure[];
   /** How often the Manager has sent a failed turn on by writing to it, per task id ('planner' for the Planner). */
   sentOn?: Record<string, number>;
+  /** How often the Manager has been told, since the operator's last word, that a pack finds the resting work unfinished. */
+  restLetters?: number;
   tasks: Task[];
   /** Letters to the Planner, which it reads as they come. */
   inbox: string[];

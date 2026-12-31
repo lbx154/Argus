@@ -7,7 +7,7 @@
 // cannot set loader or shell startup variables. The sandbox holds the folder at the same path, writable to a role
 // that writes. Only packs the operator installed have their setup run; the team's own skills never do.
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packsHome, purpose, SKILL } from './prompts.js';
@@ -94,6 +94,33 @@ function install(pack: PackSetup & { script: string }): Promise<void> {
     child.once('error', error => end(false, String(error)));
     child.once('exit', (code, signal) => end(code === 0, signal ? `signal ${signal}` : `exit ${code}`));
   });
+}
+
+/** What the installed packs still miss in a project whose work comes to rest. A pack whose work has stages of
+ * its own names a Python script in its front matter (`at_rest: checks/at_rest.py`); as with setup it is trusted
+ * pack code, run outside the sandbox, so it only reads the workspace. It gets `workspace` and `request` as JSON on
+ * stdin; exit 0 says the work is finished or not the pack's, exit 1 prints what is missing. A script that cannot
+ * say either counts as unfinished: silence must not look like success. Empty when nothing is missing. */
+export async function unfinished(home: string, workspace: string, request: string, signal?: AbortSignal): Promise<string> {
+  const said = await Promise.all(packSetups(home).filter(pack => pack.state === 'ready').map(pack => {
+    const dir = resolve(packsHome(home), pack.name);
+    const check = purpose(dir, 'at_rest');
+    const script = resolve(dir, check);
+    if (!check || relative(dir, script).startsWith('..')) return '';
+    return new Promise<string>(done => {
+      const child = execFile(process.platform === 'win32' ? 'python.exe' : 'python3', ['-I', script], {
+        cwd: dir, timeout: 120_000, maxBuffer: 1024 * 1024, signal,
+        env: { PATH: process.env.PATH, LANG: 'C.UTF-8', ARGUS_PACK_HOME: pack.home },
+      }, (error, out, err) => {
+        const missing = out.trim().slice(0, 4000);
+        done(!error ? '' : `The ${pack.name} pack's check: ${error.code === 1 && missing ? missing
+          : `it could not tell whether the work is finished. ${(err.trim() || error.message).slice(-600)}`}`);
+      });
+      child.stdin!.on('error', () => { /* a script that exits early is reported by execFile */ });
+      child.stdin!.end(JSON.stringify({ workspace, request }));
+    });
+  }));
+  return said.filter(Boolean).join('\n');
 }
 
 // The pack home is writable by roles. Its env file must not change how a later process starts.

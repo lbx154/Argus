@@ -17,7 +17,7 @@ import { allowance, projectSpending } from './allowance.js';
 import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
 import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
-import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
+import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, unfinishedLetter, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { changed, keep, titleOf, under } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
@@ -25,7 +25,7 @@ import { Progress } from './progress.js';
 import { PROGRESS_BRANCH, publish } from './publish.js';
 import { closeLetterbox, letterbox } from './letters.js';
 import { keepLibrary } from './libraryHistory.js';
-import { packEnv, prepare } from './packSetup.js';
+import { packEnv, prepare, unfinished } from './packSetup.js';
 
 const TURN: Record<Role, { form: Form; access: Access }> = {
   manager: { form: 'manager', access: 'read' },
@@ -122,6 +122,8 @@ function noteProgress(progress: TurnProgress | undefined, commands: Set<string>,
 const NUDGES = 3;
 /** How often the Manager may send one failed task (or the Planner) on before it waits for the operator. */
 const SEND_ON = 2;
+/** How often the Manager is told that a pack finds the resting work unfinished, before the operator is. */
+const REST_LETTERS = 2;
 
 const pause = (ms: number, signal?: AbortSignal): Promise<void> => new Promise(resolve => {
   const timer = setTimeout(resolve, ms);
@@ -377,6 +379,7 @@ export class Flow {
       project.forManager = nameLegacyInputs(this.store, project);
       this.store.save(project);
     }
+    delete project.restLetters;
     if (project.failures?.length) Object.assign(project, { failures: [], error: null });
     if (project.status === 'failed') this.status(project, 'working');
     const under = (this.handing.get(project) ?? []).map(entry => entry.letter);
@@ -433,6 +436,8 @@ export class Flow {
       const failed = (error: unknown): void => who === 'planner' ? this.fail(project, 'planner', null, String(error)) : this.fail(project, who.holder, who, String(error));
       running.set(who, go().catch(failed).finally(() => running.delete(who)));
     };
+    // What the packs miss in the work now that nothing goes on; unset, not asked since something last did.
+    let missing: string | undefined;
     for (;;) {
       if (this.going(project)) {
         for (const task of openTasks(project)) if (!running.has(task) && !this.closingTasks.has(task) && ready(project, task)) start(task, () => this.carry(project, task));
@@ -440,7 +445,24 @@ export class Flow {
       }
       const looks = this.looks.get(project.id) ?? new Set<Promise<void>>();
       const handing = this.going(project) ? (this.handing.get(project) ?? []).map(entry => entry.done) : [];
-      if (!running.size && !looks.size && !handing.length) break;
+      if (!running.size && !looks.size && !handing.length) {
+        if (!this.going(project) || !project.tasks.length || project.failures?.length || project.questions.length) break;
+        if (missing === undefined) {
+          missing = await unfinished(this.store.home, project.workdir, project.request, this.options.signal).catch(String);
+          continue;
+        }
+        if (!missing) break;
+        // The Manager is told, and the work goes on; when that did not help, it rests as failed, for the operator.
+        if ((project.restLetters ?? 0) >= REST_LETTERS) {
+          this.fail(project, 'manager', null, `The work stopped before it was finished. ${missing}`);
+          break;
+        }
+        project.restLetters = (project.restLetters ?? 0) + 1;
+        this.tellManager(project, unfinishedLetter(missing));
+        missing = undefined;
+        continue;
+      }
+      missing = undefined;
       await Promise.race([...running.values(), ...looks, ...handing, new Promise<void>(resolve => { work.wake = resolve; })]);
     }
     // At rest, what still waits is for the operator: a failed turn to resume, or a question.
