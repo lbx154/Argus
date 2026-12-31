@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { modelPriceFor } from '@argus/runtime';
 import { DEFAULT_NO_PROGRESS_LIMIT, NO_PROGRESS_MODES, effortOf, modelOf, type NoProgressMode, type Project, type Store } from '../store.js';
+import { DEFAULT_QUIET_MINUTES } from '../quiet.js';
 import { BACKENDS, ROLES, type Backend } from '../types.js';
 import { HttpError, type Handler } from './index.js';
 import type { Runs } from './runs.js';
@@ -48,6 +49,13 @@ const SETTINGS: Record<string, (work: Project, value: string) => void> = {
     if (!mode) { delete work.noProgressMode; return; }
     if (!NO_PROGRESS_MODES.includes(mode as NoProgressMode)) throw new HttpError(400, 'ARGUS_SKILL_NO_PROGRESS_MODE must be off, warn or pause', 'invalid_no_progress_mode');
     work.noProgressMode = mode as NoProgressMode;
+  },
+  // Minutes a turn may show nothing new before Argus says so; 0 never does. A week is the most.
+  ARGUS_SKILL_QUIET_MINUTES: (work, minutes) => {
+    if (!minutes) { delete work.quietMinutes; return; }
+    const value = /^\d+$/.test(minutes) ? Number(minutes) : NaN;
+    if (!(value <= 10_080)) throw new HttpError(400, 'ARGUS_SKILL_QUIET_MINUTES is a whole number of minutes up to 10080, or 0 for no warning', 'invalid_quiet_minutes');
+    work.quietMinutes = value;
   },
   // Where Argus pushes the workspace's branches and its page of the work: a GitHub owner/repo or a git URL; '' nowhere.
   ARGUS_PUBLISH_REMOTE: (work, remote) => {
@@ -144,7 +152,8 @@ export function projectRoutes(store: Store, runs: Runs, project: (id: string) =>
         })),
         operator_knobs: [knob('ARGUS_SKILL_RUNNER_BACKEND', backend), knob('ARGUS_SKILL_MODEL', model ?? ''), knob('ARGUS_SKILL_FRESH_SESSION_TOKENS', work.freshAt ? String(work.freshAt) : ''),
           knob('ARGUS_SKILL_NO_PROGRESS_TURNS', work.noProgressLimit ? String(work.noProgressLimit) : '', String(DEFAULT_NO_PROGRESS_LIMIT)),
-          knob('ARGUS_SKILL_NO_PROGRESS_MODE', work.noProgressMode ?? '', 'warn'), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
+          knob('ARGUS_SKILL_NO_PROGRESS_MODE', work.noProgressMode ?? '', 'warn'),
+          knob('ARGUS_SKILL_QUIET_MINUTES', work.quietMinutes === undefined ? '' : String(work.quietMinutes), String(DEFAULT_QUIET_MINUTES)), knob('ARGUS_PUBLISH_REMOTE', work.publish ?? '')],
         how_to_change: [], backends: BACKEND_LABELS,
       };
     }],

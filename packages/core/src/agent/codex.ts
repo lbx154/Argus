@@ -11,7 +11,7 @@ import { quoteTokenUsage } from '@argus/runtime';
 import { count, type Usage } from '../types.js';
 import type { StartBackend } from './call.js';
 import { privatePath } from './sandbox.js';
-import { said, thought, used, writing } from './steps.js';
+import { said, shown, thought, used, writing } from './steps.js';
 
 export const codex: StartBackend = (request, { confined, schema }) => {
   const args = [
@@ -83,7 +83,9 @@ export const codex: StartBackend = (request, { confined, schema }) => {
           for (const step of used(item.type, item)) onStep(step);
         } else if (method === 'item/completed' && item.type === 'fileChange' && Array.isArray(item.changes)) {
           for (const { path } of item.changes.filter(isJsonObject)) onStep(typeof path === 'string' ? { kind: 'edit', text: path } : null);
-        } else if (!own) return false;
+        } else if (method === 'item/commandExecution/outputDelta') now.onOutput?.(shown(params.delta), true);
+        else if (method === 'item/completed' && item.type === 'commandExecution') now.onOutput?.(shown(item.aggregatedOutput), false);
+        else if (!own) return false;
         else if (method === 'thread/tokenUsage/updated' && now.onUsage && isJsonObject(params.tokenUsage)) {
           const { total, last } = params.tokenUsage;
           if (isJsonObject(last) && isJsonObject(total) && count(total.totalTokens) > lastTotal) {

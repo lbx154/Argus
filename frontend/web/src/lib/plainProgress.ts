@@ -1,6 +1,6 @@
 import type { EventMsg } from '../api';
 import type { RenderedLine } from '../../../core/src/eventRender';
-import type { Locale } from '../i18n';
+import { translate, type Locale } from '../i18n';
 import { visibleAgentText } from '../../../core/src/events';
 import { plainDetail, type PlainDetail } from './plainStatus';
 import { splitHarnessRecord } from './harnessNotes';
@@ -81,6 +81,16 @@ function taskRound(ev: EventMsg, locale: Locale, title: string): string | null {
   return zh(locale) ? `审阅者开始检查${of}` : `The Reviewer checks ${of}`;
 }
 
+/** A turn still open that has shown nothing new for a while: who, how long, and what it was doing. */
+function quietText(ev: EventMsg, locale: Locale): string {
+  const doing = ev.doing as { kind?: unknown; text?: unknown } | undefined;
+  return [
+    translate('stream.quiet', { role: translate(`role.${String(ev.role || 'engineer')}`, {}, locale), minutes: String(ev.quiet) }, locale),
+    ...doing?.text ? [translate(`stream.quiet.${String(doing.kind)}`, { text: String(doing.text) }, locale)] : [],
+    ...ev.output ? [translate('stream.quiet.output', { text: String(ev.output) }, locale)] : [],
+  ].join('\n');
+}
+
 /**
  * A row that is not a call, in plain words: round markers name their task, a
  * verdict reads as one sentence, the host's English reasons and a role's bare
@@ -88,6 +98,7 @@ function taskRound(ev: EventMsg, locale: Locale, title: string): string | null {
  */
 export function plainRowText(ev: EventMsg, r: RenderedLine, locale: Locale, taskTitle: (id: string) => string = () => ''): ProgressText {
   const type = String(ev.type || '');
+  if (type === 'life.status' && typeof ev.quiet === 'number') return { text: quietText(ev, locale), technical: '' };
   if (type === 'life.status' && ev.operator_alert === true) {
     return { text: errorText(ev.text, locale, 'agent_failed'), technical: String(ev.text || '') };
   }

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { isJsonObject } from '@argus/contracts';
 import { count, type Usage } from '../types.js';
 import type { StartBackend } from './call.js';
-import { said, thought, used } from './steps.js';
+import { said, shown, thought, used } from './steps.js';
 
 export const claude: StartBackend = (request, { confined, schema }) => {
   const args = [
@@ -81,6 +81,10 @@ export const claude: StartBackend = (request, { confined, schema }) => {
           if (event.type === 'user' && typeof event.uuid === 'string' && state.steers.has(event.uuid)) {
             state.steers.get(event.uuid)!(true);
             state.steers.delete(event.uuid);
+          }
+          // Claude shows what a tool gave only once it has ended.
+          if (event.type === 'user' && isJsonObject(event.message) && Array.isArray(event.message.content)) {
+            for (const part of event.message.content.filter(isJsonObject)) if (part.type === 'tool_result') request.onOutput?.(shown(part.content), false);
           }
           // What a subagent runs and edits are the role's steps; its words and thoughts are its own.
           // A thought is Claude's summary of its thinking, where it gives one.

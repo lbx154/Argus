@@ -308,6 +308,16 @@ or `pause`. In `pause` mode Argus stops dispatch, lets turns already under way f
 on Resume. The operator can still explicitly run a model probe or a rewrite during the pause. Setting either
 knob to `default` restores its default.
 
+A turn that is still open but has shown nothing new for 30 minutes is reported in the cockpit's activity, as
+a notice on its task with how long it has been, the role's last step and the last line a command printed.
+A file edit, a step not taken before in the turn, anything a command prints as it runs, the words of a message being
+written and a tool answer not already given count as new; asking a silent command how it is doing and getting
+the same answer does not. Claude shows a command's output only when the command ends, so there a long silent
+command looks the same as one that prints. Each further warning in the turn needs twice the silence of the one before (30, 60, 120
+minutes). Argus stops, retries and restarts nothing, and does not write to the Manager, whose reply could
+end the turn. `ARGUS_SKILL_QUIET_MINUTES` sets the minutes, `0` turns the warning off, `default` restores 30;
+a change holds from the next turn.
+
 Files attached to a message are uploaded as they are picked, small ones at once and a large one
 in parts, into the
 workdir's `.argus/attachments/<id>/`, out of the results; the message names their paths and the

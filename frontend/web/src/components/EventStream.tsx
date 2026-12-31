@@ -75,7 +75,7 @@ function rowText(ev: EventMsg, r: RenderedLine, locale: Locale, workspace: strin
   const call = ev.type === 'engineer.progress' ? String(ev.kind || '') : '';
   if (call === 'tool_use') return { text: plainToolLabel(ev, locale), technical: r.text, prose: false };
   if (call === 'command_execution') return { text: plainCommand(r.text, workspace), technical: r.text, prose: false };
-  return { ...plainRowText(ev, r, locale, taskTitle), prose: !['tool_result', 'file_change'].includes(call) };
+  return { ...plainRowText(ev, r, locale, taskTitle), prose: !['tool_result', 'file_change'].includes(call) && typeof ev.quiet !== 'number' };
 }
 
 /** The task a record belongs to, by its title, else its id: one role can work on several at once. */
@@ -159,7 +159,7 @@ function EventRow({
         <div className={`mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 ${r.tone === 'dim' ? 'text-ink-dim' : 'text-ink'} ${r.reasoning ? 'italic' : ''}`} title={tooltip || undefined}>
           <RowWords {...plain} />
         </div>
-        {ev.type === 'life.status' && ev.operator_alert === true ? <ErrorDetails error={ev.text} /> : null}
+        {ev.type === 'life.status' && ev.operator_alert === true && typeof ev.quiet !== 'number' ? <ErrorDetails error={ev.text} /> : null}
         {plain.full ? <>
           <button type="button" data-full-toggle aria-expanded={fullOpen} onClick={() => setFullOpen(current => !current)}
             className="mt-1 rounded text-xs text-ink-faint hover:text-ink-dim">

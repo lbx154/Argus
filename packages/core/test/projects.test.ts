@@ -105,7 +105,7 @@ test('a project has its own backend, model and effort, which the settings change
     ['manager', 'planner', 'engineer', 'reviewer'].map(role => [role, 'codex', '', null]));
   assert.deepEqual(config.operator_knobs.map(knob => [knob.name, knob.value]), [
     ['ARGUS_SKILL_RUNNER_BACKEND', 'codex'], ['ARGUS_SKILL_MODEL', ''], ['ARGUS_SKILL_FRESH_SESSION_TOKENS', ''],
-    ['ARGUS_SKILL_NO_PROGRESS_TURNS', '32'], ['ARGUS_SKILL_NO_PROGRESS_MODE', 'warn'], ['ARGUS_PUBLISH_REMOTE', ''],
+    ['ARGUS_SKILL_NO_PROGRESS_TURNS', '32'], ['ARGUS_SKILL_NO_PROGRESS_MODE', 'warn'], ['ARGUS_SKILL_QUIET_MINUTES', '30'], ['ARGUS_PUBLISH_REMOTE', ''],
   ]);
   for (const value of ['0', '1.5', '1e2', '99999999999999999999']) {
     assert.equal((await set('ARGUS_SKILL_NO_PROGRESS_TURNS', value)).status, 400, value);
@@ -122,6 +122,13 @@ test('a project has its own backend, model and effort, which the settings change
   }
   assert.equal((await set('ARGUS_SKILL_NO_PROGRESS_MODE', 'default')).status, 200);
   assert.equal(store.load(sid).noProgressMode, undefined);
+  // How long a turn may show nothing new before the page says so; 0 is a value of its own, not the default.
+  for (const value of ['-1', '1.5', '10081', 'never']) assert.equal((await set('ARGUS_SKILL_QUIET_MINUTES', value)).status, 400, value);
+  for (const [value, saved, shows] of [['45', 45, '45'], ['0', 0, '0'], ['default', undefined, '30']] as const) {
+    assert.equal((await set('ARGUS_SKILL_QUIET_MINUTES', value)).status, 200);
+    assert.equal(store.load(sid).quietMinutes, saved);
+    assert.equal((await get<Config>(`${P}/config`)).operator_knobs.find(knob => knob.name === 'ARGUS_SKILL_QUIET_MINUTES')?.value, shows);
+  }
   // Where the project is published is a GitHub owner/repo or a git URL, never an option.
   assert.equal((await set('ARGUS_PUBLISH_REMOTE', 'nowhere')).status, 400);
   assert.equal((await set('ARGUS_PUBLISH_REMOTE', '')).status, 200);

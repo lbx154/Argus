@@ -99,6 +99,8 @@ export interface Project {
   noProgressLimit?: number;
   /** What to do when a role reaches the limit: absent, warn once and keep going. */
   noProgressMode?: NoProgressMode;
+  /** Minutes a turn may show nothing new before Argus says so (quiet.ts): absent, 30; 0, never. */
+  quietMinutes?: number;
   /** Why the project stopped dispatching until the operator explicitly resumes it. */
   progressHold?: string;
   /** Each session's context at its last step, by the session's key, as its backend reported it. */
@@ -188,6 +190,8 @@ export type FlowEvent =
   | { type: 'sent.on'; by: 'manager'; task?: string; role?: Role; times: number }
   | { type: 'session.fresh'; role: Role; task?: string; context: number | 'moved'; calls: string[] }
   | { type: 'progress.warning'; role: Role; task?: string; text: string }
+  /** A turn still open has shown nothing new for `minutes`; nothing was done about it. */
+  | { type: 'turn.quiet'; role: Role; task?: string; minutes: number; doing?: Step; output?: string; text: string }
   | ({ type: 'step'; role: Role; task?: string } & Step)
   | { type: 'status'; status: Status; error?: string };
 

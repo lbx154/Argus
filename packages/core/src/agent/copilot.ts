@@ -12,7 +12,7 @@ import { count, type Step, type Usage } from '../types.js';
 import type { StartBackend } from './call.js';
 import { handOffTool } from './handoff.js';
 import { privatePath } from './sandbox.js';
-import { said, thought, used } from './steps.js';
+import { said, shown, thought, used } from './steps.js';
 
 export const copilot: StartBackend = (request, { confined, schema, stem }) => {
   const tool = handOffTool(schema);
@@ -86,8 +86,15 @@ export const copilot: StartBackend = (request, { confined, schema, stem }) => {
       // A background task waits as long as its turn.
       COPILOT_TASK_WAIT_TIMEOUT_SECONDS: '2147483.647',
     },
-    async turn(cli, prompt, { onStep, started }) {
+    async turn(cli, prompt, { request: { onOutput }, onStep, started }) {
       await cli.once(prompt, event => {
+        const data = isJsonObject(event.data) ? event.data : {};
+        if (event.type === 'tool.shell_output') onOutput?.(shown(data.text), true);
+        // Copilot tells of a command's output here too, cut short, and for some tools only here.
+        else if (event.type === 'tool.execution_partial_result') onOutput?.(shown(data.partialOutput), false);
+        else if (event.type === 'tool.execution_complete') {
+          onOutput?.(shown(isJsonObject(data.result) ? data.result.content : isJsonObject(data.error) ? data.error.message : undefined), false);
+        }
         for (const step of consume(event)) onStep(step);
         // A failed result can arrive before stderr explains it (in particular a session still held).
         // Let that CLI exit so closing it here cannot cut off the diagnostic and its retry.

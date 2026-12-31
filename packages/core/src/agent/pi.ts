@@ -7,7 +7,7 @@ import { isJsonObject } from '@argus/contracts';
 import { count, type Step, type Usage } from '../types.js';
 import type { StartBackend } from './call.js';
 import { handOffTool } from './handoff.js';
-import { said, thought, used } from './steps.js';
+import { said, shown, thought, used } from './steps.js';
 
 export const pi: StartBackend = (request, { confined, schema, stem }) => {
   const tool = handOffTool(schema);
@@ -56,8 +56,11 @@ export const pi: StartBackend = (request, { confined, schema, stem }) => {
   };
   return {
     args,
-    async turn(cli, prompt, { onStep }) {
+    async turn(cli, prompt, { request: { onOutput }, onStep }) {
       await cli.once(prompt, event => {
+        // An update holds all a command has printed so far, so one with nothing new in it says the same again.
+        const result = event.type === 'tool_execution_update' ? event.partialResult : event.type === 'tool_execution_end' ? event.result : undefined;
+        if (isJsonObject(result)) onOutput?.(shown(result.content), false);
         for (const step of consume(event)) onStep(step);
         return event.type === 'agent_settled';
       });
