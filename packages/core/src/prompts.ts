@@ -129,7 +129,7 @@ function where(project: Project, store: Store, role: Role): string {
   return section('Where things are', [
     `Workspace: ${project.workdir}`,
     role !== 'engineer' && 'Your role is read-only in the workspace. Hand file changes to the Engineer on this team, including saving an answer you already have. Ask for write access only if the Engineer also lacks it.',
-    unsandboxedReason ? UNSANDBOXED_WARNING : process.platform === 'linux' && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files another task or session needs inside the workspace.',
+    unsandboxedReason ? UNSANDBOXED_WARNING : process.platform === 'linux' && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files you make that another task or session needs inside the workspace.',
     `Argus's record of this project: ${store.dir(project.id)} (PROGRESS.md where the work stands, rebuilt from the rest; project.json holds the tasks and their state; events.jsonl every letter)`,
     project.chief && `You work for the operator across all their projects. Every project's record is in ${resolve(store.home, 'projects')}/<id>/, this one's among them: read them; only a project's own team changes it. The operator knows them by name:`,
     ...project.chief ? store.list().filter(other => other.id !== project.id).map(other => `- ${other.id}: ${other.name || other.request.split('\n')[0]!.slice(0, 80) || '(no request yet)'}`) : [],
@@ -149,7 +149,7 @@ function where(project: Project, store: Store, role: Role): string {
       ? 'You have no command tool to send letters during this turn. Include your findings in your hand-off.'
       : letters(role)),
     ...packSetups(store.home).map(pack => pack.state === 'ready'
-      ? `The ${pack.name} pack's tools are installed in ${pack.home}; what its setup set for your commands is in ${resolve(pack.home, 'env')} (already in your environment).`
+      ? `The ${pack.name} pack's tools are installed in ${pack.home}; what its setup set for your commands is in ${resolve(pack.home, 'env')} (already in your environment). Every role and session sees them at that path: use them there, and never copy them into the workspace.`
       : `The ${pack.name} pack's setup ${pack.state === 'failed' ? 'failed' : 'has not finished'}: its tools are not installed. Its output: ${pack.log}.`),
     `Today is ${new Date().toISOString().slice(0, 10)} (UTC).`,
     machine(project.workdir),
@@ -241,6 +241,10 @@ export function handedTo(role: Role, task: Task | null, letter: string): string 
 /** A turn that failed beside work that goes on, for the Manager to tell the operator. */
 export const heldLetter = (role: Role, task: Task | null, error: string): string =>
   `From Argus: the ${NAMES[role]}'s turn${task ? ` on task ${task.id} (${task.title})` : ''} failed and did not go on by itself. It waits, with whatever waits for it; the rest of the work goes on. The error: ${error}\nWhen you see what the turn needs, write it to ${task ? `task ${task.id} (to: engineer, task: ${task.id})` : 'the Planner'}: your letter sends it on, with your letter, at most twice. Otherwise, or after that, tell the operator in plain words what is held up; any word from them sends it on.`;
+
+/** The work came to rest, and a pack says it is not finished. */
+export const unfinishedLetter = (missing: string): string =>
+  `From Argus: the work has come to rest, but it is not finished.\n${missing}\nOpen the task that brings what is missing, or tell the Planner. A letter to yourself opens nothing, and an accepted claim is one result, not the end of the work. If the operator ended the work here, or no route is left, tell the operator that it is unfinished and what is missing: Argus then shows it to them as unfinished.`;
 
 /** A turn that starts a fresh session because the old one passed the project's limit of context. */
 export const freshSession = (why: number | 'moved', calls: string[], prompt: string): string =>

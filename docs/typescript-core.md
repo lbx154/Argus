@@ -108,6 +108,14 @@ writes. The work rests when no letter waits for anyone but the operator: `asking
 questions are open, else `idle`, which is after the Manager's report; the Manager may also
 finish a small request in its own turn.
 
+An installed pack whose work has stages of its own can name a Python script in its SKILL.md
+(`at_rest`, a path inside the pack). When work with tasks comes to rest with no question or failure
+waiting, core runs it outside the sandbox with `python3 -I`, PATH, LANG and `ARGUS_PACK_HOME`, and
+`workspace` and `request` as JSON on standard input. Exit 0 says that the work is finished or is not
+the pack's; exit 1 prints what is missing. Any other result, or no answer within two minutes, counts
+as unfinished. The Manager is told what is missing, at most twice since the operator's last word;
+after that the project rests as `failed`, not `idle`, and says why.
+
 ### Claims and their evidence
 
 The Manager or Planner selects the acceptance condition when opening a task. Use

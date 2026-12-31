@@ -50,6 +50,8 @@ interface Step {
   commands?: string[];
   /** Content written by a command, without a separate edit event. */
   fileContent?: string;
+  /** A file the turn leaves in the workspace. */
+  writes?: string;
 }
 
 function agent(steps: Step[], controller?: AbortController): { callAgent: CallAgent; requests: AgentRequest[] } {
@@ -63,6 +65,7 @@ function agent(steps: Step[], controller?: AbortController): { callAgent: CallAg
     if (step.later) await new Promise(resolve => setImmediate(resolve));
     if (step.says) request.onStep?.({ kind: 'message', text: step.says });
     for (const command of step.commands ?? []) request.onStep?.({ kind: 'command', text: command });
+    if (step.writes) writeFileSync(join(request.cwd, step.writes), '');
     if (step.fileContent !== undefined) writeFileSync(join(request.cwd, 'candidate.txt'), step.fileContent);
     for (const { to, cc = [], text, refused } of step.posts ?? []) {
       const post = boxAt(new URL(request.letters!).pathname.split('/').pop()!)!;
@@ -1140,6 +1143,50 @@ test('a failed turn holds up only its task: the rest goes on, and the project sh
   const project = await flow.settled(id);
   assert.deepEqual([project.status, project.error, project.failures], ['idle', null, []]);
   assert.deepEqual(team(requests).map(request => request.role), ['manager', 'planner', 'engineer', 'engineer', 'planner', 'engineer', 'planner', 'manager']);
+});
+
+/** An installed pack whose work is finished once `finished` is in the workspace, which here is the home. */
+function stagedPack(home: string): void {
+  const dir = join(packsHome(home), 'stages');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: stages\ndescription: test pack\nversion: 1\nsetup: install\nat_rest: rest.py\n---\nbody\n');
+  writeFileSync(join(dir, 'install'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'rest.py'), 'import json, os, sys\nif not os.path.exists(os.path.join(json.load(sys.stdin)["workspace"], "finished")):\n    print("No final report.")\n    sys.exit(1)\n');
+}
+const unfinishedLetters = (requests: AgentRequest[]): AgentRequest[] => requests.filter(request => request.prompt.includes('the work has come to rest, but it is not finished.\n'));
+const done: Step = { role: 'engineer', to: 'manager', letter: 'Proved.' };
+const toItself: Step = { role: 'manager', to: 'manager', letter: 'Done.' };
+
+test('work a pack finds unfinished goes back to the Manager twice, then rests as failed; the operator\'s word gives it two more', async t => {
+  const steps = [toEngineer, done, toItself, toItself, toItself];
+  const { home, flow, id, requests, events } = await setup(t, steps);
+  stagedPack(home);
+  const project = await say(flow, id, 'Prove it.');
+  assert.equal(project.status, 'failed');
+  assert.match(project.error ?? '', /^The work stopped before it was finished\. The stages pack's check: No final report\.$/);
+  assert.equal(unfinishedLetters(requests).length, 2);
+  assert.ok(!events().some(event => event.type === 'status' && event.status === 'idle'), 'never shown as finished');
+  steps.push(toItself, toItself);
+  flow.resume(id);
+  assert.equal((await flow.settled(id)).status, 'failed');
+  assert.equal(unfinishedLetters(requests).length, 4);
+});
+
+test('work a pack finds unfinished is finished once what was missing is there', async t => {
+  const steps: Step[] = [toEngineer, done, toItself];
+  const { home, flow, id, requests } = await setup(t, steps);
+  stagedPack(home);
+  steps.push({ role: 'manager', to: 'engineer', letter: 'Write the report.' }, { ...done, writes: 'finished' }, report);
+  const project = await say(flow, id, 'Prove it.');
+  assert.deepEqual([project.status, project.error], ['idle', null]);
+  assert.equal(unfinishedLetters(requests).length, 1);
+});
+
+test('a pack is not asked about a reply that opened no task', async t => {
+  const { home, flow, id, requests } = await setup(t, [report]);
+  stagedPack(home);
+  assert.equal((await say(flow, id, 'What is this?')).status, 'idle');
+  assert.equal(unfinishedLetters(requests).length, 0);
 });
 
 const gate = () => { let open = (): void => {}; const shut = new Promise<void>(resolve => { open = resolve; }); return { shut, open }; };
