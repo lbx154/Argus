@@ -61,9 +61,10 @@ function search(store: Store, query: string) {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) throw new HttpError(422, 'Enter at least one search term', 'search_required');
   const results: Record<string, unknown>[] = [];
-  const errors: string[] = [];
+  const { projects, damaged } = store.scan();
+  const errors = damaged.map(({ id, error }) => `${id}: ${error}`);
   let partial = false;
-  for (const project of store.list().reverse()) {
+  for (const project of projects.reverse()) {
     if (partial) break;
     const title = projectName(project) || project.id;
     const match = (text: string, kind: string, more: Record<string, unknown> = {}): void => {

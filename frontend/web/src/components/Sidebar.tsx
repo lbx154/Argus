@@ -46,9 +46,10 @@ function projectGroupLabel(path: string): string {
 }
 
 /** The projects of one folder, and the chief above them: it looks after every project, so it stays
- * in view whichever folder the list is narrowed to. */
+ * in view whichever folder the list is narrowed to. So does one whose record cannot be read, as
+ * its folder is not known. */
 export function scopedProjects(projects: ProjectRow[], local: ProjectRow[]): ProjectRow[] {
-  return [...projects.filter(project => project.chief && !local.includes(project)), ...local];
+  return [...projects.filter(project => (project.chief || project.unreadable) && !local.includes(project)), ...local];
 }
 
 export function recommendedSidebarScope(

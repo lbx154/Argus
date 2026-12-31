@@ -152,6 +152,9 @@ export interface Project {
 /** An accounting failure needs the operator's attention before any automatic wake or retry. */
 export const usageHeld = (project: Project): boolean => !!project.failures?.some(failure => failure.usageWriteFailed || failure.usageReadFailed);
 
+/** A project whose record, project.json, cannot be read, and why. */
+export interface Damaged { id: string; error: string }
+
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }
 
@@ -193,6 +196,9 @@ export const PROJECT_ID = /^p-[0-9a-f]+$/;
 export const argusHome = (): string => resolve(process.env.ARGUS_HOME || join(homedir(), '.argus'));
 
 export class Store {
+  /** The damage already in the log: a list is read often, and says each once. */
+  private readonly logged = new Map<string, string>();
+
   constructor(readonly home = argusHome()) {}
 
   dir(id: string): string { return join(this.home, 'projects', id); }
@@ -223,17 +229,25 @@ export class Store {
       status: 'idle', error: null, questions: [], tasks: [], inbox: [], sessions: {},
     };
     mkdirSync(project.workdir, { recursive: true });
-    mkdirSync(join(this.dir(id), 'calls'), { recursive: true });
-    this.save(project);
+    try {
+      mkdirSync(join(this.dir(id), 'calls'), { recursive: true });
+      this.save(project);
+    } catch (error) {
+      // A full disk, say: a directory without a record would show as a damaged project.
+      rmSync(this.dir(id), { recursive: true, force: true });
+      throw error;
+    }
     return project;
   }
 
   /** The operator's chief, made when there is none: a project above the others, one per state root,
-   * which does nothing till the operator tells it what they need. Settings as a new project's. */
-  chief(init: Pick<Project, 'backend' | 'model'>): Project {
-    const there = this.list().find(project => project.chief);
-    if (there) return there;
-    const recent = this.list().at(-1);
+   * which does nothing till the operator tells it what they need. Settings as a new project's.
+   * None is made while a project cannot be read, as that one may be the chief. */
+  chief(init: Pick<Project, 'backend' | 'model'>): Project | undefined {
+    const { projects, damaged } = this.scan();
+    const there = projects.find(project => project.chief);
+    if (there || damaged.length) return there;
+    const recent = projects.at(-1);
     const modelAutomatic = recent?.modelAutomatic ?? (recent ?? init).model === null;
     const made: Project = { ...this.create({ workdir: '', request: '', backend: (recent ?? init).backend,
       model: modelAutomatic ? null : (recent ?? init).model, modelAutomatic, ...inherited(recent) }), chief: true };
@@ -242,7 +256,9 @@ export class Store {
   }
 
   load(id: string): Project {
-    const { question, ...project } = JSON.parse(readFileSync(join(this.dir(id), 'project.json'), 'utf8')) as Project & { question?: Question | null };
+    const saved = JSON.parse(readFileSync(join(this.dir(id), 'project.json'), 'utf8')) as Project & { question?: Question | null } | null;
+    if (typeof saved?.created !== 'string' || !Array.isArray(saved.tasks)) throw new Error('project.json does not hold a project');
+    const { question, ...project } = saved;
     // A record from before there could be several questions holds its one as `question`.
     return { ...project, questions: project.questions ?? (question ? [question] : []) };
   }
@@ -255,10 +271,33 @@ export class Store {
     appendRecords(join(this.dir(id), 'events.jsonl'), { ts: new Date().toISOString(), ...event });
   }
 
-  list(): Project[] {
+  /** The projects whose record can be read, oldest first. */
+  list(): Project[] { return this.scan().projects; }
+
+  /** Every project: those that can be read, oldest first, and those that cannot, which hold up no
+   * other. Their files are left as they are, for the operator to restore. */
+  scan(): { projects: Project[]; damaged: Damaged[] } {
     let ids: string[];
-    try { ids = readdirSync(join(this.home, 'projects')); } catch { return []; }
-    return ids.filter(id => PROJECT_ID.test(id)).map(id => this.load(id)).sort((a, b) => a.created.localeCompare(b.created));
+    try { ids = readdirSync(join(this.home, 'projects')); } catch { return { projects: [], damaged: [] }; }
+    const projects: Project[] = [];
+    const damaged: Damaged[] = [];
+    for (const id of ids.filter(id => PROJECT_ID.test(id))) {
+      try {
+        projects.push(this.load(id));
+        this.logged.delete(id);
+      } catch (cause) {
+        const error = this.damage(id, cause);
+        damaged.push({ id, error });
+        if (this.logged.get(id) !== error) process.stderr.write(`${id}: ${error}\n`);
+        this.logged.set(id, error);
+      }
+    }
+    return { projects: projects.sort((a, b) => a.created.localeCompare(b.created)), damaged };
+  }
+
+  /** What the operator is told of a record that `load` could not read. */
+  damage(id: string, cause: unknown): string {
+    return `Argus cannot read this project's record, ${join(this.dir(id), 'project.json')}: ${cause instanceof Error ? cause.message : String(cause)}. It has changed nothing there. Restore the file to use the project again.`;
   }
 }
 

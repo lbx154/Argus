@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  API_PROTOCOL, API_SERVICE, REQUIRED_API_CAPABILITIES, SNAPSHOT_SCHEMA_VERSION, type ApiMeta,
+  API_PROTOCOL, API_SERVICE, REQUIRED_API_CAPABILITIES, SNAPSHOT_SCHEMA_VERSION, type ApiMeta, type ProjectRow,
 } from '@argus/contracts';
 import corePackage from '../../package.json' with { type: 'json' };
 import { rewritePrompt } from '../prompts.js';
@@ -31,7 +31,7 @@ import { Runs, type Frame } from './runs.js';
 import { RESTING, everyOf, repeatOf, repeating, restLetter } from './repeat.js';
 import { trash } from './trash.js';
 import { versions } from './versions.js';
-import { daemon, follow, progressMap, projectRow, snapshot, taskTrace, readRecord, conversationRows, conversationPage } from './views.js';
+import { damagedRow, daemon, follow, progressMap, projectRow, snapshot, taskTrace, readRecord, conversationRows, conversationPage } from './views.js';
 import { workspace } from './workspace.js';
 import { boxAt, lettersAt, readers } from '../letters.js';
 import { forgetFailures, prepare } from '../packSetup.js';
@@ -109,7 +109,7 @@ export async function serve(options: ServeOptions): Promise<Served> {
         let selected: Record<string, unknown> | undefined;
         for (const [send, selectedId] of watchers) {
           send(frame);
-          if (selectedId === id && frame.row) {
+          if (selectedId === id && frame.row && !frame.row.unreadable) {
             selected ??= { type: 'snapshot', id, snapshot: snapshot(store, store.load(id), runs.live(id)) };
             send(selected);
           }
@@ -123,9 +123,12 @@ export async function serve(options: ServeOptions): Promise<Served> {
   /** The chief hears, in the operator's words, when another project's work comes to rest. */
   const restWake = (id: string, status: Project['status']): void => {
     setImmediate(() => {
-      const chief = store.list().find(work => work.chief);
-      if (!chief?.onRest || chief.id === id) return;
-      wake(chief.id, restLetter(chief.onRest, store.load(id), status));
+      // Nothing catches a throw here: it would end the process, and every project's work with it.
+      const projects = store.list();
+      const chief = projects.find(work => work.chief);
+      const rested = projects.find(work => work.id === id);
+      if (!chief?.onRest || !rested || chief.id === id) return;
+      wake(chief.id, restLetter(chief.onRest, rested, status));
     });
   };
   const wake = (id: string, text: string): void => {
@@ -138,10 +141,8 @@ export async function serve(options: ServeOptions): Promise<Served> {
   /** Each project's daily message, sent as the operator's own. */
   const daily = repeating(store, wake);
   const project = (id: string): Project => {
-    try {
-      if (PROJECT_ID.test(id)) return store.load(id);
-    } catch { /* not a project */ }
-    throw new HttpError(404, `unknown project: ${id}`);
+    if (!PROJECT_ID.test(id) || !existsSync(store.dir(id))) throw new HttpError(404, `unknown project: ${id}`);
+    try { return store.load(id); } catch (error) { throw new HttpError(409, store.damage(id, error), 'project_unreadable'); }
   };
   /** A result's file as it is now; of a delivery, the copy it kept of the file, where it kept one. */
   const result = (work: Project, path: string, delivery?: string | null) => {
@@ -149,14 +150,21 @@ export async function serve(options: ServeOptions): Promise<Served> {
       : readRecord(store, work.id).delivered.get(delivery)?.snapshots?.find(file => file.path === path && file.stored);
     return (copy && atDelivery(store.dir(work.id), copy)) || under(work.workdir, path) || attachedFile(work, path);
   };
-  const list = () => ({
-    projects: store.list().map(project => projectRow(store, project, runs.live(project.id))).sort((a, b) => b.last_active - a.last_active),
-    local_cwd: process.cwd(),
-  });
+  const list = () => {
+    const { projects, damaged } = store.scan();
+    return {
+      projects: [...projects.map(project => projectRow(store, project, runs.live(project.id))), ...damaged.map(project => damagedRow(store, project))]
+        .sort((a, b) => b.last_active - a.last_active),
+      local_cwd: process.cwd(),
+    };
+  };
   /** The list change every page needs; only readers of this project receive its snapshot. */
-  const state = (id: string): Record<string, unknown> => {
+  const state = (id: string): { type: 'project'; id: string; row: ProjectRow | null } => {
     let work: Project;
-    try { work = store.load(id); } catch { return { type: 'project', id, row: null }; }
+    // Only a deleted project leaves the list; one that cannot be read stays, and says so.
+    try { work = store.load(id); } catch (error) {
+      return { type: 'project', id, row: existsSync(store.dir(id)) ? damagedRow(store, { id, error: store.damage(id, error) }) : null };
+    }
     const live = runs.live(id);
     return { type: 'project', id, row: projectRow(store, work, live) };
   };

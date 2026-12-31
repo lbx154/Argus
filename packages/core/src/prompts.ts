@@ -132,7 +132,7 @@ function where(project: Project, store: Store, role: Role): string {
     unsandboxedReason ? UNSANDBOXED_WARNING : process.platform === 'linux' && 'In the sandbox, ~ is private to your working folder and /tmp to this CLI (~/.cache is shared): put environments, toolchains and files another task or session needs inside the workspace.',
     `Argus's record of this project: ${store.dir(project.id)} (PROGRESS.md where the work stands, rebuilt from the rest; project.json holds the tasks and their state; events.jsonl every letter)`,
     project.chief && `You work for the operator across all their projects. Every project's record is in ${resolve(store.home, 'projects')}/<id>/, this one's among them: read them; only a project's own team changes it. The operator knows them by name:`,
-    ...project.chief ? store.list().filter(other => other.id !== project.id).map(other => `- ${other.id}: ${other.name || other.request.split('\n')[0]!.slice(0, 80) || '(no request yet)'}`) : [],
+    ...project.chief ? everyProject(store, project.id) : [],
     project.repeat && `Each day at ${project.repeat.at} UTC Argus sends this project the operator's message: ${project.repeat.text}`,
     project.every && `Every ${project.every.hours} hours (counted from midnight UTC) Argus sends this project the operator's message: ${project.every.text}`,
     project.onRest && `When another project's work comes to rest, Argus sends you the operator's message, with that project and how it rests: ${project.onRest}`,
@@ -154,6 +154,15 @@ function where(project: Project, store: Store, role: Role): string {
     `Today is ${new Date().toISOString().slice(0, 10)} (UTC).`,
     machine(project.workdir),
   ].filter(Boolean).join('\n'));
+}
+
+/** The other projects as the chief is told of them, those whose record cannot be read among them. */
+function everyProject(store: Store, but: string): string[] {
+  const { projects, damaged } = store.scan();
+  return [
+    ...projects.filter(({ id }) => id !== but).map(other => `- ${other.id}: ${other.name || other.request.split('\n')[0]!.slice(0, 80) || '(no request yet)'}`),
+    ...damaged.filter(({ id }) => id !== but).map(({ id, error }) => `- ${id}: ${error}`),
+  ];
 }
 
 /** How a role writes to others while its turn goes on. */
