@@ -6,7 +6,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, statSync, 
 import { availableParallelism, cpus, loadavg, totalmem } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KEPT, type Role } from './types.js';
+import { KEPT, type HandOff, type Role } from './types.js';
 import type { Note, Project, Store, Task } from './store.js';
 import { NO_FORM } from './agent/handoff.js';
 import { UNSANDBOXED_WARNING, unsandboxedReason } from './agent/sandbox.js';
@@ -204,6 +204,10 @@ export const unread = (task: string, letter: string): string => `Your letter to 
 /** Standing instructions changed since a resumed session was given them, ahead of its prompt. */
 export const reinstructed = (instructions: string, prompt: string): string =>
   join(section('Your standing instructions, as they now are (they replace those you were given before)', instructions), prompt);
+
+/** A letter as its reader has it: as written, then Argus's own word on the files it names that were left out. */
+export const withLeftOut = (letter: string, leftOut: HandOff['leftOut'] = []): string => !leftOut.length ? letter
+  : `${letter}\n\n${section('From Argus', `Files named with this letter that cannot be opened in the workspace, and were left out: ${leftOut.map(({ path, why }) => `${path} (${why})`).join(', ')}.`)}`;
 
 /** A letter put into a turn under way. */
 /** A letter to the Manager that came while its turn goes on: its letter, when it ends the turn, answers this one too. */

@@ -3224,7 +3224,7 @@ for (const again of ['repeats it', 'leaves it out']) test(`a question to the ope
   assert.deepEqual(store.load(id).tasks[1]!.unread, [{ from: 'engineer', text: word.letter }]);
   other.open();
   const project = await flow.settled(id);
-  assert.deepEqual(project.questions.map(question => question.text), [ask.letter]);
+  assert.deepEqual(project.questions.map(question => question.question), [ask.letter]);
   assert.match(requests.find(request => request.prompt.includes('refused your hand-off'))!.prompt, /cannot open gone\.md.*\. Your letters to t2 are delivered: leave them out/);
   const heard = requests.filter(request => request.role === 'engineer' && request.prompt.includes(word.letter));
   assert.equal(heard.length, 1);
@@ -3244,12 +3244,11 @@ test('the record says which turns went back for their form, and which was tried 
     [null, 1, 2, 3, true, 1]);
 });
 
-test('a turn that failed twice is marked as tried again only in its new session', async t => {
-  const { flow, id, events } = await setup(t, [
-    toEngineer, { role: 'engineer', cut: true }, { role: 'engineer', cut: true }, { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
-  ], undefined, retrying);
+for (const [failure, says, marked] of [['before it began', undefined, [undefined, true]], ['at work', 'Reading.', [undefined, undefined, true]]] as const) test(`a turn that failed ${failure} is marked as tried again once it has a new session`, async t => {
+  const cut: Step = { role: 'engineer', cut: true, ...says ? { says } : {} };
+  const { flow, id, events } = await setup(t, [toEngineer, ...marked.slice(1).map(() => cut), { role: 'engineer', to: 'manager', letter: 'Done.' }, report], undefined, retrying);
   await say(flow, id, 'Build it');
-  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(event => event.newSession), [undefined, undefined, true]);
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(event => event.newSession), marked);
 });
 
 test('a record from before the marks loads, and reads the same as one with them', async t => {

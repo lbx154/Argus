@@ -6,6 +6,7 @@ import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync,
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { Unopened } from './serve/files.js';
 import type { DeliverySnapshot, UploadedAttachment } from '@argus/contracts';
 import type { Assignment, Receipt } from './claims.js';
 import type { Backend, Role, Step, Usage } from './types.js';
@@ -162,21 +163,33 @@ export interface Damaged { id: string; error: string }
 export interface Repeat { at: string; text: string }
 export interface Every { hours: number; text: string }
 
+/** How many of a form's files could not be opened, by why. Records from before these marks have none. */
+export type UnopenedCounts = Partial<Record<Unopened, number>>;
+
 export type FlowEvent =
   /** The operator's words: to the Manager, or to the role whose question they answer. */
   | ({ type: 'message'; from: 'operator'; to?: Role; task?: string } & OperatorMessage)
   /** Manager turns name their input. Planner turns count the inbox prefix they actually read;
    * form corrections retain that count, even when more letters arrive meanwhile. */
-  | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number }
+  | { type: 'call.start'; role: Role; task?: string; answers?: string; input_id?: string; planner_inputs?: number;
+      /** The turn goes back for its form, the `nudge`-th time. */
+      nudge?: number;
+      /** A turn that failed, or kept ending without its form, is tried again in a new session. */
+      newSession?: true }
   /** A standalone request's receipt must never end a live Manager call. */
   | { type: 'usage.failed'; purpose: 'rewrite' | 'probe'; callId: string; threadId: string | null; error: string; model: string | null; usage: Usage | null; ms: number }
   | { type: 'call.end'; role: Role; task?: string; callId: string; threadId: string | null; completed: boolean;
       error: string | null; model: string | null; usage: Usage | null; ms: number;
       usageWriteFailed?: true;
       /** Argus ended the turn to hand it the letters it was sent; it goes on at once, in its session. Not a failure. */
-      cut?: 'letters' }
-  /** A delivered result's files (`open`), each as it was then (`snapshots`). */
-  | { type: 'handoff'; role: Role; task?: string; to: string; letter: string; open?: string[]; snapshots?: DeliverySnapshot[]; title?: string; answers?: string; input_id?: string }
+      cut?: 'letters';
+      /** The form was accepted, but its letter to the operator went back over this many files they cannot open. */
+      sentBack?: UnopenedCounts;
+      /** The form was accepted and says nothing, to no one: no `handoff` follows. */
+      silent?: true }
+  /** A delivered result's files (`open`), each as it was then (`snapshots`); how many it named that
+   * could not be opened and were left out (`leftOut`). */
+  | { type: 'handoff'; role: Role; task?: string; to: string; letter: string; open?: string[]; snapshots?: DeliverySnapshot[]; title?: string; leftOut?: UnopenedCounts; answers?: string; input_id?: string }
   /** A letter written during a turn, to its readers and copied to others, as the work goes on. */
   | { type: 'letter'; role: Role; task?: string; to: string[]; cc: string[]; text: string }
   | { type: 'task.added'; task: Task }

@@ -127,6 +127,18 @@ export function under(root: string, path: string): { file: string; path: string;
   return stat?.isFile() ? { file, path: inside.split(sep).join('/'), stat } : null;
 }
 
+/** Why `under` gives no file for a path, in a word for the record. It only names the refusal: what may be
+ * served is `under`'s to say. A path that leads to nothing is judged as written; a folder is no file: missing. */
+export type Unopened = 'missing' | 'hidden' | 'outside';
+export function unopened(root: string, path: string): Unopened {
+  const roots = [resolve(root)];
+  let file = resolve(root, path);
+  try { roots.push(realpathSync.native(root)); } catch { /* no workspace to be in: judged as written */ }
+  try { file = realpathSync.native(file); } catch { /* not there */ }
+  const inside = roots.map(from => relative(from, file)).find(way => way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way));
+  return inside === undefined ? 'outside' : inside.split(sep).some(part => part.startsWith('.')) ? 'hidden' : 'missing';
+}
+
 /** A file's text; null when it cannot be read, is not UTF-8, or holds a NUL, as binary files do. */
 export function textOf(file: string): string | null {
   try {
