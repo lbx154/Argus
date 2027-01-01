@@ -13,6 +13,7 @@ import { UNSANDBOXED_WARNING, unsandboxedReason } from './agent/sandbox.js';
 import { isCheckout, WORKTREES } from './worktrees.js';
 import { lettersOn } from './letters.js';
 import { packSetups } from './packSetup.js';
+import { costWords, type Spending } from './spending.js';
 
 export const NAMES: Record<Note['from'], string> = {
   manager: 'Manager', planner: 'Planner', engineer: 'Engineer', reviewer: 'Reviewer', operator: 'operator',
@@ -273,7 +274,7 @@ export function closedTo(from: Role, task: Task, letter: string, pace = ''): str
 }
 
 /** Argus's own measures of how the team works since the Manager's last look at it, and what the Manager answers. */
-export function reviewLetter(look: { hours: number; spent: number; pace: string; sentBack: string[]; operator: string[]; closed: string[];
+export function reviewLetter(look: { hours: number; spent: Spending; pace: string; sentBack: string[]; operator: string[]; closed: string[];
   repeated?: string[]; library?: { long: string[]; changed: string[] } }): string {
   const list = (items: string[]): string => items.length ? items.map(item => `- ${item}`).join('\n') : 'None.';
   const library = look.library && join(
@@ -281,7 +282,8 @@ export function reviewLetter(look: { hours: number; spent: number; pace: string;
     look.library.long.length ? `Wiki pages too long to read whole, to split by topic:\n${list(look.library.long)}` : null,
     `Changed in the library since your last look: ${look.library.changed.length ? look.library.changed.join(', ') : 'nothing'}.`);
   return join(
-    `From Argus: a look at how the team works, ${look.hours.toFixed(1)} h and $${look.spent.toFixed(2)} since the last one (or since the work began). It is about the team, not the code.`,
+    `From Argus: a look at how the team works, ${look.hours.toFixed(1)} h and ${costWords(look.spent, 2).replace(/^not known/, 'a cost not known')} since the last one (or since the work began). It is about the team, not the code.${look.spent.unpriced
+      ? ' Calls without a price do not count towards the amount that brings this look, so spending alone may bring the next one late, or never.' : ''}`,
     look.pace && section('Pace, as Argus measures it', look.pace),
     section('What Reviewers sent back to the Engineer', list(look.sentBack)),
     section('What the operator said', list(look.operator)),

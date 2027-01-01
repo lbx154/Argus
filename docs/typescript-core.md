@@ -38,6 +38,13 @@ A project is a directory `$ARGUS_HOME/projects/<id>/` with:
 | `delivered/<version>` | a text file of a delivered result, up to 512 KB, as it was then; a file's last ten copies are kept | written on delivery |
 | `editions.jsonl` | the operator's editions of a text result or of an answer, the first with what it was made from | appended |
 
+A call whose model has no price, or whose turn ended without reporting usage, has an unknown cost.
+Argus never adds it as zero: `PROGRESS.md`, the Manager's look at how the team works, the workbench
+and `argus-digest` say how many calls have no known cost. A turn that reported nothing has no line in
+`usage.jsonl`; its `call.end` has `usage: null`. A call that never ran has an empty `callId` and is not
+counted. Unknown costs do not count towards the $50 that brings the Manager's look, so with no priced
+call only the two-hour clock brings it.
+
 An incomplete JSON line is preserved when the next receipt is written. Malformed complete
 usage lines mark the total as partial. If a role cannot write a new usage receipt, the project
 holds automatic work, including timed messages. The session and reported usage remain in

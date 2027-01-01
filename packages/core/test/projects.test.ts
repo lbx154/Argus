@@ -4,7 +4,7 @@ import { statSync } from 'node:fs';
 import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Snapshot } from '@argus/contracts';
+import type { ProjectRow, Snapshot } from '@argus/contracts';
 import type { AgentRequest, CallAgent } from '../src/types.js';
 import { Store, type Project } from '../src/store.js';
 import { serve } from '../src/serve/index.js';
@@ -288,6 +288,28 @@ test('list rows and snapshots share ledger spend, without a separate cost feed',
   assert.equal(row.spend_status, 'priced');
   assert.equal(row.spend_usd, snapshot.spend_usd);
   assert.equal(row.spend_status, snapshot.spend_status);
+});
+
+test('a call that reported no usage counts as one whose cost is not known; one that never ran does not count', async t => {
+  const { home, get, create } = await setup(t);
+  const id = await create();
+  const dir = join(home, 'projects', id);
+  const ended = (callId: string, usage: unknown, ms = 60_000) => appendFile(join(dir, 'events.jsonl'), `${JSON.stringify({ ts: '2026-12-01T10:00:00.000Z',
+    type: 'call.end', role: 'engineer', callId, threadId: null, completed: false, error: 'Run cancelled.', model: null, usage, ms })}\n`);
+  const read = async () => {
+    const { spend_usd, spend_status, usage_summary: usage, last_call } = await get<Snapshot>(`/api/projects/${id}/snapshot`);
+    const row = (await get<{ projects: ProjectRow[] }>('/api/projects')).projects.find(row => row.id === id)!;
+    assert.deepEqual([row.spend_usd, row.spend_status, row.spend_unpriced_calls ?? 0], [spend_usd, spend_status, usage!.unpriced_calls]);
+    return { spend: [spend_usd, spend_status], calls: [usage!.call_count, usage!.unpriced_calls], role: usage!.by_role.map(group => [group.key, group.call_count]), minutes: usage!.work_duration_ms / 60_000, last: last_call?.model };
+  };
+  await ended('', null, 0);
+  assert.deepEqual(await read(), { spend: [null, 'empty'], calls: [0, 0], role: [], minutes: 0, last: undefined });
+  await ended('cut', null);
+  assert.deepEqual(await read(), { spend: [null, 'unpriced'], calls: [1, 1], role: [['engineer', 1]], minutes: 1, last: undefined });
+  await appendFile(join(dir, 'usage.jsonl'), `${JSON.stringify({ ts: 1_796_119_200, callId: 'paid', role: 'engineer', backend: 'copilot', model: 'm', ms: 60_000, cost_usd: 0.75 })}\n`);
+  await ended('paid', { input_tokens: 1, output_tokens: 1, cost_usd: 0.75 });
+  const { spend, calls, last } = await read();
+  assert.deepEqual([spend, calls, last], [[0.75, 'unpriced'], [2, 1], 'm']);
 });
 
 test('the manifest that makes the cockpit installable is the built one, and needs no token', async t => {

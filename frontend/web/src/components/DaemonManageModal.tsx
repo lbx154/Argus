@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Modal } from './Modal';
 import { useI18n } from '../i18n';
 import type { Snapshot } from '../api';
-import { SPEND_ESTIMATE_HINT, spendEstimateLabel } from '../lib/projectOverview';
+import { SPEND_ESTIMATE_HINT, spendEstimateLabel, unpricedCalls } from '../lib/projectOverview';
 
 export function DaemonManageModal({
   open,
@@ -31,7 +31,7 @@ export function DaemonManageModal({
 }) {
   const { t, locale } = useI18n();
   const zh = locale === 'zh-CN';
-  const spend = snapshot ? spendEstimateLabel({ spendUsd: typeof snapshot.spend_usd === 'number' ? snapshot.spend_usd : null, spendStatus: snapshot.spend_status }, zh) : '';
+  const spend = snapshot ? spendEstimateLabel({ spendUsd: typeof snapshot.spend_usd === 'number' ? snapshot.spend_usd : null, spendStatus: snapshot.spend_status, unpricedCalls: unpricedCalls(snapshot.usage_summary) }, zh) : '';
   const [draftName, setDraftName] = useState(name);
 
   useEffect(() => {
