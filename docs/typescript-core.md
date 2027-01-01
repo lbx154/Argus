@@ -108,7 +108,9 @@ session, with the reason, up to three times; refused again, or a turn that fails
 call, recorded as such. A named file that cannot be opened (missing, hidden, or outside the
 workspace) is never served. A letter to a role is delivered at once without it, followed by a word
 from Argus naming what was left out. A letter to the operator goes back once for it, then is
-delivered without it; letters to other tasks in the same form are delivered at once and do not wait. Like a question, it holds up only its role, the task or the Planner, till
+delivered without it; letters to other tasks in the same form are delivered at once and do not wait.
+A session that passes the context limit as its form comes back is replaced; the new one is told why
+the form came back, and of letters already delivered. Like a question, a failed call holds up only its role, the task or the Planner, till
 the operator resumes the work, while the rest goes on. Under the server, a turn that failed, other
 than the Manager's or one that wants paying, goes on by itself a minute later, in its session, and
 if that fails, a minute after in a new one told where the work is. If that fails too, the Manager gets a

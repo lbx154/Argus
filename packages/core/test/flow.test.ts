@@ -11,7 +11,7 @@ import { Store, type FlowEvent, type Project, type Question } from '../src/store
 import { commandKey, Flow, title, type FlowOptions } from '../src/flow.js';
 import { conversationRows, daemon, named, progressMap, projectRecord, readEvents, readRecord, taskTrace, webEvents } from '../src/serve/views.js';
 import { words } from './helpers/words.js';
-import { packsHome, refusedPrompt, reviewLetter, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
+import { freshSession, packsHome, refusedPrompt, reviewLetter, startedAfresh, SKILLS, skillsHome, wikiHome } from '../src/prompts.js';
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
 import { makeWorktree } from '../src/worktrees.js';
@@ -76,7 +76,8 @@ function agent(steps: Step[], controller?: AbortController): { callAgent: CallAg
     await step.waits;
     if (step.interrupt) controller?.abort();
     if (step.throws) throw new Error(step.throws);
-    if (step.cut) return { callId: `call-${requests.length}`, threadId: request.resume ?? `${request.role}-${requests.length}`, completed: false, error: 'The backend CLI exited with SIGTERM.', handoff: null, model: 'fake', usage: null, ms: 1 };
+    if (step.cut) return { callId: `call-${requests.length}`, threadId: request.resume ?? `${request.role}-${requests.length}`, completed: false, error: 'The backend CLI exited with SIGTERM.', handoff: null, model: 'fake', usage: null, ms: 1,
+      ...step.context !== undefined ? { context: step.context } : {} };
     const handoff = step.to === undefined ? null
       : { form: request.form, to: step.to, letters: step.letters ?? [step.letter ?? `${step.role} to ${step.to}`],
           ...step.tasks ? { tasks: step.tasks } : {}, ...step.open ? { open: step.open } : {},
@@ -3280,4 +3281,110 @@ test('why a file cannot be opened is one of three words, and none of them opens 
     [join(home, '.argus-worktrees', 't1', 'summary.py'), 'hidden'], [join(home, 'gone.md'), 'missing'], ['../outside.md', 'outside'], ['..', 'outside'], [process.execPath, 'outside']] as const) {
     assert.deepEqual([path, files.under(home, path), files.unopened(home, path)], [path, null, why]);
   }
+});
+
+/** The prompts a role's turns were given, each with whether it was given to a session of its own. */
+const given = (requests: AgentRequest[], of: Role) => requests.filter(({ role }) => role === of).map(({ prompt, resume }) => ({ prompt, fresh: resume === undefined }));
+const cannotOpen = refusedPrompt('the operator cannot open gone.md: hand over files in the workspace, outside hidden folders');
+
+test('a session past its limit of context as its form is refused: the new one is told of both', async t => {
+  const { store, flow, id, requests, events } = await setup(t, [
+    toEngineer, { role: 'engineer', context: 150000 }, { role: 'engineer' }, { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ]);
+  store.save({ ...store.load(id), freshAt: 100000 });
+  await say(flow, id, 'Build it');
+  const [first, second, third] = given(requests, 'engineer');
+  assert.ok(second!.fresh);
+  assert.match(second!.prompt, /^## A fresh session\nYour session on this work had grown to 150000 tokens/);
+  assert.ok(second!.prompt.includes(first!.prompt), 'the work, whole');
+  assert.ok(second!.prompt.endsWith(refusal), second!.prompt);
+  // Refused again in the new session, it is told only that.
+  assert.deepEqual(third, { prompt: refusal, fresh: false });
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(({ nudge, newSession }) => [nudge, newSession]), [[undefined, undefined], [1, undefined], [2, undefined]]);
+  assert.equal(ofType(events(), 'session.fresh').length, 1);
+});
+
+for (const then of ['at once', 'after one more refusal']) test(`a question that goes back over a file, its session past the limit ${then}: the new one is told why, and that its letter to another task is delivered`, async t => {
+  const other = gate();
+  t.after(other.open);
+  const word = { task: 't2', letter: 'The delimiter is a semicolon.' };
+  const ask: Step = { role: 'engineer', to: 'operator', letter: 'Which total do you want?', open: ['gone.md'] };
+  const late = then !== 'at once';
+  const { store, flow, id, requests, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['Parse data.csv', 'Parse data2.csv'] },
+    { ...ask, later: true, tell: [word], context: late ? 30000 : 150000 },
+    { role: 'engineer', waits: other.shut, to: 'engineer', letter: 'Going on.' },
+    ...late ? [{ role: 'engineer', context: 150000 } as Step] : [],
+    { ...ask, tell: [word], context: 30000 },
+    { role: 'engineer', to: 'planner', letter: 'data2.csv parsed.' }, noted,
+    { role: 'planner', to: 'planner', letters: [] },
+  ]);
+  store.save({ ...store.load(id), freshAt: 100000 });
+  await flow.say(id, 'Summarise both');
+  while (!store.load(id).questions.length) await tick();
+  other.open();
+  await flow.settled(id);
+  const fresh = requests.filter(request => request.prompt.startsWith('## A fresh session'));
+  assert.equal(fresh.length, 1);
+  assert.equal(fresh[0]!.resume, undefined);
+  assert.match(fresh[0]!.prompt, /## Task t1, from the Planner\nParse data\.csv/);
+  assert.match(fresh[0]!.prompt, late ? /refused your hand-off: The turn ended without the hand-off form\./ : /refused your hand-off: the operator cannot open gone\.md: hand over files/);
+  assert.equal(fresh[0]!.prompt.split('Your letters to t2 are delivered: leave them out').length, 2);
+  assert.equal(requests.filter(request => request.prompt.includes(word.letter)).length, 1);
+  assert.deepEqual(ofType(events(), 'call.end').flatMap(event => event.sentBack ?? []), [{ missing: 1 }]);
+  const starts = ofType(events(), 'call.start').filter(event => event.role === 'engineer' && event.task === 't1');
+  assert.deepEqual(starts.map(({ nudge, newSession }) => [nudge, newSession]), [[undefined, undefined], [undefined, undefined], ...late ? [[1, undefined]] : []]);
+});
+
+for (const [what, refused, says] of [['its form is missing', {}, refusal], ['its question names a file that cannot be opened', { to: 'operator', letter: 'Which total?', open: ['gone.md'] }, cannotOpen]] as [string, Partial<Step>, string][]) {
+  for (const context of [30000, 150000]) test(`a turn tried again in a new session, then sent back because ${what}, is told why${context > 100000 ? ' by the session after it' : ''}`, async t => {
+    const { store, flow, id, requests, events } = await setup(t, [
+      toEngineer, ...Array.from({ length: 4 }, (): Step => ({ role: 'engineer' })),
+      { role: 'engineer', ...refused, context },
+      { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+    ], undefined, retrying);
+    store.save({ ...store.load(id), freshAt: 100000 });
+    await say(flow, id, 'Build it');
+    const turns = given(requests, 'engineer');
+    assert.equal(turns.length, 6);
+    assert.match(turns[4]!.prompt, /## You are taking over\n/);
+    const last = turns[5]!;
+    if (context < 100000) assert.deepEqual(last, { prompt: says, fresh: false });
+    else {
+      assert.ok(last.fresh && last.prompt.startsWith('## A fresh session\n') && last.prompt.includes(turns[0]!.prompt) && last.prompt.endsWith(says), last.prompt);
+      assert.doesNotMatch(last.prompt, /You are taking over/);
+    }
+    assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(({ nudge, newSession }) => nudge ?? newSession ?? null),
+      [null, 1, 2, 3, true, refused.open ? null : 1]);
+  });
+}
+
+test('an ordinary restart past the limit of context, and an ordinary retry in a new session, are told what they were', async t => {
+  const { store, flow, id, requests } = await setup(t, [
+    toEngineer, { role: 'engineer', to: 'engineer', letter: 'Going on.', context: 150000 },
+    ...Array.from({ length: 4 }, (): Step => ({ role: 'engineer' })), { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, retrying);
+  store.save({ ...store.load(id), freshAt: 100000 });
+  await say(flow, id, 'Build it');
+  const turns = given(requests, 'engineer');
+  const work = `${turns[0]!.prompt}\n\n## From the Engineer\nGoing on.`;
+  assert.deepEqual(turns.map(turn => turn.fresh), [true, true, false, false, false, true]);
+  assert.equal(turns[1]!.prompt, freshSession(150000, [join(store.dir(id), 'calls', 'call-2.jsonl')], work));
+  assert.deepEqual(turns.slice(2, 5).map(turn => turn.prompt), [refusal, refusal, refusal]);
+  assert.equal(turns[5]!.prompt, startedAfresh('The turn ended without the hand-off form.', join(store.dir(id), 'events.jsonl'), work));
+});
+
+test('a turn that came back over a file, then failed past the limit of context, is tried again in a new session that is told why it came back', async t => {
+  const { store, flow, id, requests, events } = await setup(t, [
+    toEngineer, { role: 'engineer', to: 'operator', letter: 'Which total?', open: ['gone.md'] }, { role: 'engineer', cut: true, context: 150000 },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, retrying);
+  store.save({ ...store.load(id), freshAt: 100000 });
+  await say(flow, id, 'Build it');
+  const turns = given(requests, 'engineer');
+  assert.deepEqual(turns.map(turn => turn.fresh), [true, false, true]);
+  assert.ok(turns[2]!.prompt.startsWith('## A fresh session\n') && turns[2]!.prompt.endsWith(cannotOpen), turns[2]!.prompt);
+  // A session replaced because a failed turn is tried again is marked so; one replaced as its form came back is not.
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(event => event.newSession), [undefined, undefined, true]);
 });

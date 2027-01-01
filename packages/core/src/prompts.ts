@@ -264,6 +264,10 @@ export const unfinishedLetter = (missing: string): string =>
 export const freshSession = (why: number | 'moved', calls: string[], prompt: string): string =>
   `${section('A fresh session', `${why === 'moved' ? 'Your worktree was removed, so the work goes on in the workspace, where your session on it cannot follow' : `Your session on this work had grown to ${why} tokens of context`}, so this turn starts a new one, without its memory. Where the work stands is in the workspace and in your task's notes. Everything the earlier session read, ran, wrote and was told is in its record${calls.length ? `: ${calls.join(', ')}` : ''}. Search it (\`grep -n\`) for what you need, rather than reading it whole.`)}\n\n${prompt}`;
 
+/** The same, when the old session's hand-off had just come back: the new one is told why it runs again. */
+export const freshAfterRefusal = (fresh: string, refused: string): string =>
+  `${fresh}\n\n${section('Why this turn goes on', `The earlier session's last turn came back to it, and is yours to end:\n${refused}`)}`;
+
 /** What an Engineer's turn is told, as it goes on, when its context passes the project's limit; {context} is filled in. */
 export const overflow = (limit: number): string =>
   `From Argus: this session's context is now {context} tokens, past the ${limit} this project allows. Finish the step you are on, write in your task's notes what the next session needs (what is done, what did not work, what is next), and end this turn handing the work to yourself. The next turn starts a fresh session, which can search this one's record.`;
@@ -318,12 +322,14 @@ export function lookPrompt(project: Project, task: Task, look: string, resumed =
     'Your letter reaches the Engineer as they work: what you see that they should know now. It is not your review of their delivery, which comes when they hand it over.');
 }
 
-export function refusedPrompt(reason: string): string {
+/** `told`: the tasks whose letters in the refused form are delivered all the same. */
+export function refusedPrompt(reason: string, told: string[] = []): string {
   // A reply longer than the model can write in one turn loses its end, the form with it, and the backend says nothing.
   const cut = reason === NO_FORM
     ? '\nIf you did end with it, your reply was cut off: a reply longer than your model can write in one turn loses its end. Hand off a short letter. Put long text in a file and name it, or send it in parts over several turns, each ending with the form.'
     : '';
-  return `Argus refused your hand-off: ${reason}${cut}\nEnd your turn with the form again, corrected.`;
+  const delivered = told.length ? `${reason.endsWith('.') ? '' : '.'} Your letters to ${told.join(', ')} are delivered: leave them out` : '';
+  return `Argus refused your hand-off: ${reason}${cut}${delivered}\nEnd your turn with the form again, corrected.`;
 }
 
 export function answered(question: string, answer: string): string {

@@ -17,7 +17,7 @@ import { allowance, projectSpending } from './allowance.js';
 import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
 import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task, type UnopenedCounts } from './store.js';
-import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, unfinishedLetter, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, withLeftOut, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
+import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, freshAfterRefusal, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, unfinishedLetter, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, withLeftOut, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
 import { changed, keep, titleOf, under, unopened } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
@@ -981,7 +981,8 @@ export class Flow {
    * stops) or was interrupted. A refused form goes back up to
    * NUDGES times, in the same session, with why. */
   private async call(project: Project, role: Role, task: Task | null, prompt: (resumed: boolean) => string,
-                     turn: { refused?: string; answers?: string; input_id?: string; planner_inputs?: number; look?: true; retried?: true; afresh?: string; nudged?: number; told?: HandOff['tell'] } = {}): Promise<AgentResult | null> {
+                     turn: { refused?: string; answers?: string; input_id?: string; planner_inputs?: number; look?: true; retried?: true; afresh?: string; nudged?: number; told?: HandOff['tell'];
+                       /** This start follows a failure, not a form that came back. */ again?: boolean } = {}): Promise<AgentResult | null> {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const signal = this.turnSignal(task);
@@ -1059,7 +1060,7 @@ export class Flow {
       return spending;
     };
     this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {},
-      ...turn.nudged ? { nudge: turn.nudged } : (turn.retried || turn.afresh !== undefined) && !resume ? { newSession: true as const } : {} });
+      ...turn.nudged ? { nudge: turn.nudged } : turn.again && !resume ? { newSession: true as const } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
     const packs = await prepare(this.store.home);
     if (cancelled()) {
@@ -1095,8 +1096,13 @@ export class Flow {
       const protectDirs = openTasks(project)
         .flatMap(other => other !== task && typeof other.place === 'object' ? [other.place.dir] : []);
       const stoppedQuestion = role === 'manager' && project.status === 'stopped' && !!answers;
-      const message = turn.afresh !== undefined ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false))
-        : fresh ? freshSession(moved ? 'moved' : ran!, fresh, prompt(false)) : refused ? refusedPrompt(refused) : prompt(resume !== undefined);
+      // The session a form came back to has heard which of its letters are delivered; a fresh one has not.
+      const back = refused ? refusedPrompt(refused, fresh || !turn.nudged ? [...new Set(turn.told?.map(item => item.task))] : []) : null;
+      const renewed = fresh && freshSession(moved ? 'moved' : ran!, fresh, prompt(false));
+      // A new session is told once that it takes over; what it hands off after that can come back like any other.
+      const message = renewed && back ? freshAfterRefusal(renewed, back)
+        : turn.afresh !== undefined && !(back && resume) ? startedAfresh(turn.afresh, join(dir, 'events.jsonl'), prompt(false))
+        : renewed || back || prompt(resume !== undefined);
       result = await this.callAgent({
         backend: project.backend, role, ...TURN[role], cwd, instructions: standing,
         canRetry: () => !cancelled() && (stoppedQuestion || project.status !== 'stopped') && !('error' in checkSpending()),
@@ -1193,9 +1199,8 @@ export class Flow {
         noteProgress(progress, commands, tell.map(item => item.letter), edited);
         const others = tell.filter(({ task: id }) => id !== task?.id);
         for (const { task: id, letter } of others) await this.taskLetter(project, role, id, letter);
-        return this.call(project, role, task, prompt, { ...turn, ...others.length ? { told: others } : {},
-          refused: `the operator cannot open ${leftOut.map(({ path }) => path).join(', ')}: hand over files in the workspace, outside hidden folders${
-            others.length ? `. Your letters to ${[...new Set(others.map(item => item.task))].join(', ')} are delivered: leave them out` : ''}` });
+        return this.call(project, role, task, prompt, { ...turn, again: false, ...others.length ? { told: others } : {},
+          refused: `the operator cannot open ${leftOut.map(({ path }) => path).join(', ')}: hand over files in the workspace, outside hidden folders` });
       }
       const open = [...new Set(found.flatMap(({ seen }) => seen ?? []))];
       noteProgress(progress, commands, [...letters, ...tell.map(item => item.letter), ...open], edited || Boolean(answers));
@@ -1212,7 +1217,7 @@ export class Flow {
     // A turn that ended without its form goes back, in its session, saying why: some models end a turn on
     // a sentence about what they will do next. After a few, it is a failed turn.
     const nudged = turn.nudged ?? 0;
-    if (completed && threadId && nudged < NUDGES) return this.call(project, role, task, prompt, { ...turn, refused: error ?? '', nudged: nudged + 1 });
+    if (completed && threadId && nudged < NUDGES) return this.call(project, role, task, prompt, { ...turn, again: false, refused: error ?? '', nudged: nudged + 1 });
     // Those few spent, the session itself may be what fails (a reply that keeps outgrowing the model's output
     // limit, say): where failed calls go on by themselves, the turn goes on once in a new one, at once, before
     // it holds the work up.
@@ -1221,7 +1226,7 @@ export class Flow {
       delete project.sessions[key];
       this.save(project);
       const { refused: _, nudged: __, ...rest } = turn;
-      return this.call(project, role, task, prompt, { ...rest, afresh: error ?? '' });
+      return this.call(project, role, task, prompt, { ...rest, again: true, afresh: error ?? '' });
     }
     const again = !completed && !unpaid ? await this.tryAgain(project, role, key, turn, error ?? 'The turn failed.', signal) : null;
     if (again) return this.call(project, role, task, prompt, again);
@@ -1234,17 +1239,17 @@ export class Flow {
   /** How a call that failed goes on by itself, if it does: first in its session, as most failures pass;
    * then in a new one, for a session that itself cannot go on. A new one has lost the session's memory, not
    * its work. The Manager's failure shows at once to the operator who is talking to it. */
-  private async tryAgain<Turn extends { look?: true; retried?: true; afresh?: string; refused?: string; nudged?: number }>(project: Project, role: Role, key: string, turn: Turn, error: string, signal?: AbortSignal): Promise<Turn | null> {
+  private async tryAgain<Turn extends { look?: true; retried?: true; afresh?: string; refused?: string; nudged?: number; again?: boolean }>(project: Project, role: Role, key: string, turn: Turn, error: string, signal?: AbortSignal): Promise<Turn | null> {
     const { retryFailedAfterMs: wait } = this.options;
     if (wait === undefined || role === 'manager' || turn.look || signal?.aborted) return null;
     if (turn.afresh !== undefined || (turn.retried && !project.sessions[key])) return null;
     await pause(wait, signal);
     if (signal?.aborted || project.status === 'stopped' || usageHeld(project)) return null;
-    if (!turn.retried) return { ...turn, retried: true };
+    if (!turn.retried) return { ...turn, again: true, retried: true };
     delete project.sessions[key];
     this.save(project);
     const { refused: _, nudged: __, ...rest } = turn;
-    return { ...rest, afresh: error } as Turn;
+    return { ...rest, again: true, afresh: error } as Turn;
   }
 
   /** The Manager's letter to a failed turn sends it on, with the letter, as the operator's word would: on
