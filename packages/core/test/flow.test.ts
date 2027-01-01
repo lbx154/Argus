@@ -76,7 +76,8 @@ function agent(steps: Step[], controller?: AbortController): { callAgent: CallAg
     await step.waits;
     if (step.interrupt) controller?.abort();
     if (step.throws) throw new Error(step.throws);
-    if (step.cut) return { callId: `call-${requests.length}`, threadId: request.resume ?? `${request.role}-${requests.length}`, completed: false, error: 'The backend CLI exited with SIGTERM.', handoff: null, model: 'fake', usage: null, ms: 1 };
+    if (step.cut) return { callId: `call-${requests.length}`, threadId: request.resume ?? `${request.role}-${requests.length}`, completed: false, error: 'The backend CLI exited with SIGTERM.', handoff: null, model: 'fake', usage: null, ms: 1,
+      ...step.context !== undefined ? { context: step.context } : {} };
     const handoff = step.to === undefined ? null
       : { form: request.form, to: step.to, letters: step.letters ?? [step.letter ?? `${step.role} to ${step.to}`],
           ...step.tasks ? { tasks: step.tasks } : {}, ...step.open ? { open: step.open } : {},
@@ -3336,11 +3337,11 @@ for (const then of ['at once', 'after one more refusal']) test(`a question that 
   assert.deepEqual(starts.map(({ nudge, newSession }) => [nudge, newSession]), [[undefined, undefined], [undefined, undefined], ...late ? [[1, undefined]] : []]);
 });
 
-for (const [what, refused, says] of [['its form is missing', {}, refusal], ['its question names a file that cannot be opened', { to: 'operator', letter: 'Which total?', open: ['gone.md'] }, cannotOpen]] as const) {
+for (const [what, refused, says] of [['its form is missing', {}, refusal], ['its question names a file that cannot be opened', { to: 'operator', letter: 'Which total?', open: ['gone.md'] }, cannotOpen]] as [string, Partial<Step>, string][]) {
   for (const context of [30000, 150000]) test(`a turn tried again in a new session, then sent back because ${what}, is told why${context > 100000 ? ' by the session after it' : ''}`, async t => {
     const { store, flow, id, requests, events } = await setup(t, [
       toEngineer, ...Array.from({ length: 4 }, (): Step => ({ role: 'engineer' })),
-      { role: 'engineer', ...refused, context } as Step,
+      { role: 'engineer', ...refused, context },
       { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
     ], undefined, retrying);
     store.save({ ...store.load(id), freshAt: 100000 });
@@ -3355,7 +3356,7 @@ for (const [what, refused, says] of [['its form is missing', {}, refusal], ['its
       assert.doesNotMatch(last.prompt, /You are taking over/);
     }
     assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(({ nudge, newSession }) => nudge ?? newSession ?? null),
-      [null, 1, 2, 3, true, 'open' in refused ? null : 1]);
+      [null, 1, 2, 3, true, refused.open ? null : 1]);
   });
 }
 
@@ -3372,4 +3373,18 @@ test('an ordinary restart past the limit of context, and an ordinary retry in a 
   assert.equal(turns[1]!.prompt, freshSession(150000, [join(store.dir(id), 'calls', 'call-2.jsonl')], work));
   assert.deepEqual(turns.slice(2, 5).map(turn => turn.prompt), [refusal, refusal, refusal]);
   assert.equal(turns[5]!.prompt, startedAfresh('The turn ended without the hand-off form.', join(store.dir(id), 'events.jsonl'), work));
+});
+
+test('a turn that came back over a file, then failed past the limit of context, is tried again in a new session that is told why it came back', async t => {
+  const { store, flow, id, requests, events } = await setup(t, [
+    toEngineer, { role: 'engineer', to: 'operator', letter: 'Which total?', open: ['gone.md'] }, { role: 'engineer', cut: true, context: 150000 },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, retrying);
+  store.save({ ...store.load(id), freshAt: 100000 });
+  await say(flow, id, 'Build it');
+  const turns = given(requests, 'engineer');
+  assert.deepEqual(turns.map(turn => turn.fresh), [true, false, true]);
+  assert.ok(turns[2]!.prompt.startsWith('## A fresh session\n') && turns[2]!.prompt.endsWith(cannotOpen), turns[2]!.prompt);
+  // A session replaced because a failed turn is tried again is marked so; one replaced as its form came back is not.
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(event => event.newSession), [undefined, undefined, true]);
 });
