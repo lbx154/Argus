@@ -218,6 +218,9 @@ export function webEvents(events: Recorded[], fold: Fold = newFold()): EventMsg[
       case 'progress.warning':
         row('life.status', { operator_alert: true, text: event.text, ...where });
         break;
+      case 'turn.quiet':
+        row('life.status', { operator_alert: true, quiet: event.minutes, role: event.role, doing: event.doing, output: event.output, text: event.text, ...where });
+        break;
     }
   }
   return rows;

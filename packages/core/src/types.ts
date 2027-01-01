@@ -52,6 +52,9 @@ export interface AgentRequest {
   /** Told of the words the role is writing, as far as they have come (of its form, its letter's),
    * and of none once they are said. */
   onWords?: (words: string, kind?: 'process' | 'answer') => void;
+  /** Told of what the turn's tools show, a subagent's too: what a command prints as it runs (`live`), and each
+   * tool's answer, which for a command asked about again can be one already given. */
+  onOutput?: (text: string, live: boolean) => void;
   /** Where the call's raw output and usage go. */
   callsDir: string;
   usageFile: string;

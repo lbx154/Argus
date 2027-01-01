@@ -294,6 +294,13 @@ for (const backend of BACKENDS) {
     ]);
   });
 
+  test(`${backend}: what the turn's commands print is told, as they run where the backend shows it`, async () => {
+    const output: [string, boolean][] = [];
+    await call(backend, { output: handoff }, { onOutput: (text, live) => { if (text) output.push([text, live]); } });
+    const live: [string, boolean] = ['ok 1\n', true], answer: [string, boolean] = ['ok 1\n', false];
+    assert.deepEqual(output, { codex: [live, answer], claude: [answer], copilot: [live, answer, answer], pi: [answer, answer] }[backend]);
+  });
+
   test(`${backend}: the role's instructions reach it with every turn, or at the head of its session`, async () => {
     const told = 'You are the Argus Engineer.\n\n## Where things are\nWorkspace: here';
     const first = await call(backend, { output: handoff }, { instructions: told });

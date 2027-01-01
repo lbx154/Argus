@@ -25,6 +25,12 @@ export function writing(text: string): string {
   try { return letter === undefined ? '' : JSON.parse(`"${letter.replace(/\\u[0-9a-fA-F]{0,3}$/, '')}"`) as string; } catch { return ''; }
 }
 
+/** What a tool gave, as text: a string, or the text parts of a list. */
+export function shown(content: unknown): string {
+  return typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map(part => isJsonObject(part) && typeof part.text === 'string' ? part.text : '').join('') : '';
+}
+
 /** A tool call: the command it runs, or the files it changes. */
 export function used(name: unknown, args: unknown): Step[] {
   if (name === 'apply_patch' && typeof args === 'string') {

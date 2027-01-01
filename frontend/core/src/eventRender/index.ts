@@ -135,7 +135,7 @@ function hidden(): RenderModel {
 function fallback(event: TypedArgusEvent, context: RenderContext): RenderModel {
   if (row(event).operator_alert === true) {
     const text = clean(stringField(event, 'text') || stringField(event, 'reason') || event.type, 170);
-    return model('system', 'event.notice', context.density === 'full' ? '👁' : '!', text, 'err', { rule: true });
+    return model('system', 'event.notice', context.density === 'full' ? '👁' : '!', text, typeof row(event).quiet === 'number' ? 'warn' : 'err', { rule: true });
   }
   if (context.unknownEventPolicy === 'hide') return hidden();
   const type = String(event.type || '?');

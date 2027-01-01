@@ -145,7 +145,8 @@ if (cli === 'codex') {
     for (const delta of ['Work', 'ing on it.']) notify('item/agentMessage/delta', { itemId: 'item_0', delta });
     notify('item/completed', { item: { id: 'item_0', type: 'agentMessage', text: 'Working on it.' } });
     notify('item/started', { item: { id: 'item_1', type: 'commandExecution', command: 'npm test', status: 'inProgress' } });
-    notify('item/completed', { item: { id: 'item_1', type: 'commandExecution', command: 'npm test', exitCode: 0, status: 'completed' } });
+    notify('item/commandExecution/outputDelta', { itemId: 'item_1', delta: 'ok 1\n' });
+    notify('item/completed', { item: { id: 'item_1', type: 'commandExecution', command: 'npm test', aggregatedOutput: 'ok 1\n', exitCode: 0, status: 'completed' } });
     notify('item/completed', { item: { id: 'item_2', type: 'fileChange', changes: [{ path: 'parser.js', kind: 'update' }], status: 'completed' } });
     // A subagent, on a thread of its own, and a thread of Codex's own that is none of the turn's.
     notify('thread/started', { thread: { id: 'subagent', parentThreadId: thread } });
@@ -172,6 +173,7 @@ if (cli === 'codex') {
     const said = (content, more = {}) => emit({ type: 'assistant', session_id: session, message: { role: 'assistant', content }, ...more });
     said([{ type: 'thinking', thinking: '**Reading the parser**', signature: 's' }, { type: 'text', text: 'Working on it.' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm test' } },
       { type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } }, { type: 'tool_use', name: 'Edit', input: { file_path: 'parser.js' } }]);
+    emit({ type: 'user', session_id: session, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_0', content: [{ type: 'text', text: 'ok 1\n' }] }] } });
     said([{ type: 'thinking', thinking: '**Linting**', signature: 's' }, { type: 'text', text: 'Subagent at work.' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm run lint' } }], { parent_tool_use_id: 'toolu_1' });
     const output = scenario.output;
     emit(scenario.fail ? { ...result, is_error: true, result: scenario.fail }
@@ -268,7 +270,9 @@ if (cli === 'codex') {
         { name: 'edit', arguments: { path: 'parser.js' } }], { reasoningText: '**Reading the parser**' }));
       if (scenario.rawPatch) emit(message('', [{ name: 'apply_patch', arguments: scenario.rawPatch }]));
       // Each tool call's telemetry carries the session's context as copilot measures it.
-      emit({ type: 'tool.execution_complete', data: { toolTelemetry: { metrics: { context_current_tokens: 42000 } } } });
+      emit({ type: 'tool.shell_output', data: { toolCallId: 'call_0', stream: 'stdout', text: 'ok 1\n', sequence: 0 } });
+      emit({ type: 'tool.execution_partial_result', data: { toolCallId: 'call_0', partialOutput: 'ok 1\n' } });
+      emit({ type: 'tool.execution_complete', data: { result: { content: 'ok 1\n' }, toolTelemetry: { metrics: { context_current_tokens: 42000 } } } });
       emit(called ? message('', [{ toolCallId: 'call_1', name: 'hand_off', arguments: called, type: 'function' }]) : message(answer));
       // A background subagent reports after the turn's last message.
       emit({ ...message('Background check done.'), agentId: 'sub-1' });
@@ -279,6 +283,8 @@ if (cli === 'codex') {
         message: { role: 'assistant', provider: 'anthropic', model: 'claude-test', stopReason: 'stop', content, usage, ...more } });
       emit(message([{ type: 'thinking', thinking: '**Reading the parser**' }, { type: 'text', text: 'Working on it.' }, { type: 'toolCall', name: 'bash', arguments: { command: 'npm test' } },
         { type: 'toolCall', name: 'read', arguments: { path: 'README.md' } }, { type: 'toolCall', name: 'edit', arguments: { path: 'parser.js' } }]));
+      emit({ type: 'tool_execution_update', toolCallId: 'call_0', toolName: 'bash', args: {}, partialResult: { content: [{ type: 'text', text: 'ok 1\n' }] } });
+      emit({ type: 'tool_execution_end', toolCallId: 'call_0', toolName: 'bash', result: { content: [{ type: 'text', text: 'ok 1\n' }] }, isError: false });
       // Pi settles and exits 0 after a failed request too.
       emit(scenario.fail ? message([], { stopReason: 'error', errorMessage: scenario.fail })
         : message(called ? [{ type: 'toolCall', id: 'call_1', name: 'hand_off', arguments: called }] : [{ type: 'text', text: answer }],

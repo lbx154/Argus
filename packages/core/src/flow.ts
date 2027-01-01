@@ -25,6 +25,7 @@ import { Progress } from './progress.js';
 import { addCall, nothingSpent, type Spending } from './spending.js';
 import { PROGRESS_BRANCH, publish } from './publish.js';
 import { closeLetterbox, letterbox } from './letters.js';
+import { DEFAULT_QUIET_MINUTES, quietText, QuietWatch } from './quiet.js';
 import { keepLibrary } from './libraryHistory.js';
 import { packEnv, prepare, unfinished } from './packSetup.js';
 
@@ -1081,6 +1082,12 @@ export class Flow {
     let result: AgentResult;
     const session = `${project.id}/${key}`;
     this.running.add(session);
+    const minutes = project.quietMinutes ?? DEFAULT_QUIET_MINUTES;
+    // Only the record and the page hear of it: a letter to the Manager could be answered with one that ends the turn.
+    const quiet = minutes ? new QuietWatch(minutes * 60_000, found => {
+      try { this.record(project, { type: 'turn.quiet', role, ...where, ...found, text: quietText(role, task?.id, found) }); }
+      catch (error) { process.stderr.write(`${project.id}: could not record that a turn is quiet: ${String(error)}\n`); }
+    }) : undefined;
     try {
       const protectDirs = openTasks(project)
         .flatMap(other => other !== task && typeof other.place === 'object' ? [other.place.dir] : []);
@@ -1101,13 +1108,16 @@ export class Flow {
         ...(task ? { giver: task.from } : { checks: checks(this.store.home) }), ...this.box(project, role, task, session),
         onStep: step => {
           stepped = true;
+          quiet?.step(step);
           if (progress && step.kind === 'edit') edited = true;
           if (progress && step.kind === 'command' && step.text.trim()) commands.add(step.text.trim());
           this.record(project, { type: 'step', role, ...where, ...step });
         },
-        onWords: (words, kind) => this.options.onWords?.(role, task?.id, words, kind), callsDir: join(dir, 'calls'), usageFile,
+        onWords: (words, kind) => { quiet?.words(words); this.options.onWords?.(role, task?.id, words, kind); },
+        onOutput: (text, live) => quiet?.output(text, live), callsDir: join(dir, 'calls'), usageFile,
       });
     } catch (thrown) {
+      quiet?.end();
       this.running.delete(session);
       // The call never ran to an end of its own: it is recorded as ended, failed.
       const error = thrown instanceof Error ? thrown.message : String(thrown);
@@ -1121,6 +1131,7 @@ export class Flow {
       if (!cancelled() && !turn.look) this.fail(project, role, task, error);
       return null;
     }
+    quiet?.end();
     this.running.delete(session);
     const { callId, threadId, completed, error, model, usage, ms, handoff, unpaid, context, usageWriteFailed } = result;
     const waiting = this.clearDelivery(session);
@@ -1386,7 +1397,7 @@ export class Flow {
       const progress = this.turnProgress.get(project)?.get(event.task.from);
       if (progress) resumeProgress(progress);
     }
-    else if ('task' in event && typeof event.task === 'string') this.active.set(`${project.id}/${event.task}`, Date.now());
+    else if (event.type !== 'turn.quiet' && 'task' in event && typeof event.task === 'string') this.active.set(`${project.id}/${event.task}`, Date.now());
     if (event.type === 'task.closed') {
       const byRole = this.turnProgress.get(project);
       byRole?.delete(`${event.task}.engineer`);

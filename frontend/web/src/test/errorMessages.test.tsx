@@ -61,6 +61,17 @@ describe.each(['zh-CN', 'en'] as const)('error messages in %s', locale => {
     expect(line.text).toBe(translate('error.agent_failed', {}, locale));
     expect(line.technical).toBe(raw);
   });
+
+  it('says a quiet turn is still open, and what it was doing, not that it failed', () => {
+    const event = { type: 'life.status', operator_alert: true, quiet: 60, role: 'engineer', doing: { kind: 'command', text: 'verus-run' }, output: '950 | while', text: 'raw' };
+    const { text } = plainRowText(event, { text: 'raw' } as never, locale);
+    expect(text).toContain('60');
+    expect(text).toContain('verus-run');
+    expect(text).toContain('950 | while');
+    expect(text).toContain(locale === 'zh-CN' ? '没有停止任何东西' : 'nothing was stopped');
+    expect(text).not.toContain('stream.quiet');
+    expect(text).not.toContain(translate('error.agent_failed', {}, locale));
+  });
 });
 
 it('localizes unknown thrown values', () => {
