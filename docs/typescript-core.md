@@ -45,6 +45,13 @@ and `argus-digest` say how many calls have no known cost. A turn that reported n
 counted. Unknown costs do not count towards the $50 that brings the Manager's look, so with no priced
 call only the two-hour clock brings it.
 
+Optional marks in `events.jsonl` say what became of a form. On `call.end`: `sentBack`, accepted but
+returned over files the operator cannot open; `silent`, a Planner turn with nothing to say, which has
+no `handoff`. On `handoff`: `leftOut`, files left out of the delivered letter. `sentBack` and `leftOut`
+count files by reason: `missing`, `hidden` or `outside`. On `call.start`: `nudge`, the turn went back
+for its form, and which time this is; `newSession`, it is tried again in a new session. Records
+from before these marks have none, and no reader depends on them.
+
 An incomplete JSON line is preserved when the next receipt is written. Malformed complete
 usage lines mark the total as partial. If a role cannot write a new usage receipt, the project
 holds automatic work, including timed messages. The session and reported usage remain in
@@ -96,9 +103,12 @@ written: they see the workspace, Argus's record and the letter, not the writer's
 When the Manager hands an operator request to the Engineer or Planner, the flow appends that
 request's exact text and attachment paths to the brief. The current Manager letter identifies
 the request; team mail supplies no operator text. The operator reads every letter, so the
-letters are the project's timeline. A hand-off Argus refuses goes back to its writer once, with
-the reason (a fresh session for a review); refused again, or a turn that fails, is a failed
-call, recorded as such. Like a question, it holds up only its role, the task or the Planner, till
+letters are the project's timeline. A hand-off Argus refuses goes back to its writer, in its
+session, with the reason, up to three times; refused again, or a turn that fails, is a failed
+call, recorded as such. A named file that cannot be opened (missing, hidden, or outside the
+workspace) is never served. A letter to a role is delivered at once without it, followed by a word
+from Argus naming what was left out. A letter to the operator goes back once for it, then is
+delivered without it; letters to other tasks in the same form are delivered at once and do not wait. Like a question, it holds up only its role, the task or the Planner, till
 the operator resumes the work, while the rest goes on. Under the server, a turn that failed, other
 than the Manager's or one that wants paying, goes on by itself a minute later, in its session, and
 if that fails, a minute after in a new one told where the work is. If that fails too, the Manager gets a

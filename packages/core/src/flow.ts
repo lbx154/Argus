@@ -7,7 +7,7 @@
 // operator. Where work goes is the addressee and nothing else; the letter is passed on as written.
 // A question to the operator, or a failed turn, holds up only its role: the task, or the Planner,
 // waits for the operator while the rest of the work goes on. Nothing retries a failed turn; a
-// hand-off Argus refuses goes back to its writer once.
+// hand-off Argus refuses goes back to its writer up to three times.
 
 import { createHash, randomUUID } from 'node:crypto';
 import { join, delimiter, sep } from 'node:path';
@@ -16,9 +16,9 @@ import type { UploadedAttachment } from '@argus/contracts';
 import { allowance, projectSpending } from './allowance.js';
 import { assess, captureInput, checks, claimPrompt, reminders, verdict } from './claims.js';
 import type { Access, Claim, AgentResult, CallAgent, Form, HandOff, Role } from './types.js';
-import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task } from './store.js';
-import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, unfinishedLetter, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
-import { changed, keep, titleOf, under } from './serve/files.js';
+import { DEFAULT_NO_PROGRESS_LIMIT, effortOf, modelOf, usageHeld, type FlowEvent, type Note, type OperatorMessage, type ManagerLetter, type Project, type Question, type Status, type Store, type Task, type UnopenedCounts } from './store.js';
+import { answered, closedTo, copied, libraryState, reviewLetter, freshSession, overflow, NAMES, heldLetter, startedAfresh, steeredPrompt, unfinishedLetter, handedTo, posted, reinstructed, instructions, lookPrompt, letterPrompt, withLeftOut, unread, managerPrompt, packsHome, plannerPrompt, refusedPrompt, SKILLS, skillsHome, toolsHome, wikiHome, taskPrompt } from './prompts.js';
+import { changed, keep, titleOf, under, unopened } from './serve/files.js';
 import { missingReceipts, nameLegacyInputs } from './inputs.js';
 import { forgetWorktree, freeze, isCheckout, makeWorktree, worktreeChanges } from './worktrees.js';
 import { Progress } from './progress.js';
@@ -562,7 +562,7 @@ export class Flow {
     }
     // A letter to the operator is the Manager's reply; one to the team adds to the work; one to itself goes nowhere.
     if (handoff && handoff.to !== 'operator' && handoff.to !== 'manager') {
-      const brief = read(handoff) + (typeof letter === 'string' || letter.input_id ? '' : `\n\n## Operator message\n${input}`);
+      const brief = withLeftOut(read(handoff), handoff.leftOut) + (typeof letter === 'string' || letter.input_id ? '' : `\n\n## Operator message\n${input}`);
       // A task created on a resting project must be resumable from that same snapshot.
       const wake = project.status === 'idle' || project.status === 'asking';
       if (wake) Object.assign(project, { status: 'working', error: null });
@@ -601,6 +601,7 @@ export class Flow {
     else delete task.unread;
     let { to } = handoff;
     const letter = read(handoff);
+    const delivered = withLeftOut(letter, handoff.leftOut);
     // Letters to the tasks beside it reach their holders as they work.
     for (const { task: id, letter: text } of handoff.tell ?? []) if (id !== task.id) {
       await this.taskLetter(project, role, id, text);
@@ -611,7 +612,7 @@ export class Flow {
     if (task.claim?.limits && role === 'engineer' && to === 'engineer' && !handoff.look) {
       // A bounded search can deliberately hand a new approach to a clean session.
       // Keep the brief, files and cumulative hand-off. Do not run two authors at once.
-      if (task.note?.from === role && task.note.text === letter) to = task.from;
+      if (task.note?.from === role && task.note.text === delivered) to = task.from;
       else {
         delete project.sessions[task.id + '.engineer'];
         await this.callAgent.close?.(project.id + '/' + task.id + '.engineer');
@@ -635,12 +636,12 @@ export class Flow {
             task.frozen = { start: task.frozen.start, before: task.frozen.last ?? task.frozen.start, last: at };
           } catch { /* the Reviewer reads the files as they are */ }
         }
-        Object.assign(task, { holder: to, note: { from: role, text: letter } });
+        Object.assign(task, { holder: to, note: { from: role, text: delivered } });
         // Beside other tasks, the Planner reads each hand-over in one it gave as the work goes, and may
         // steer this task or those beside it: with its next letter, since a hand-over inside a task
         // changes no plan. What does (a task that closes, a letter written to it or copied to it) wakes it.
         if (to !== role && task.from === 'planner' && openTasks(project).some(other => other !== task)) {
-          (project.beside ??= []).push(copied(role, to, task, letter));
+          (project.beside ??= []).push(copied(role, to, task, delivered));
         }
         break;
       case 'planner': case 'manager': {
@@ -649,9 +650,9 @@ export class Flow {
         const finish = this.stageClose(project, task, role, letter, stopped);
         const queued = finish(warning => {
           const suffix = verdict(task) + (warning ? `\n\n${warning}` : '');
-          const result = handedTo(role, task, letter) + suffix;
+          const result = handedTo(role, task, delivered) + suffix;
           if (to === 'planner') project.inbox.push(result);
-          return this.queueManager(project, to === 'planner' ? closedTo(role, task, letter, this.pace(project)) + suffix : result);
+          return this.queueManager(project, to === 'planner' ? closedTo(role, task, delivered, this.pace(project)) + suffix : result);
         });
         if (queued && to === 'manager') await this.handOver(project, queued);
         else if (queued) this.notifyManager(project, queued);
@@ -672,7 +673,7 @@ export class Flow {
       const handoff = (await this.reviewTurn(task, () => this.call(project, 'reviewer', task, resumed => lookPrompt(project, task, look, resumed), { look: true })))?.handoff;
       if (!handoff) return this.lookFailed(project, task);
       for (const { task: id, letter } of handoff.tell ?? []) if (id !== task.id) await this.taskLetter(project, 'reviewer', id, letter);
-      if (task.status === 'open') await this.taskLetter(project, 'reviewer', task.id, read(handoff));
+      if (task.status === 'open') await this.taskLetter(project, 'reviewer', task.id, withLeftOut(read(handoff), handoff.leftOut));
     })().catch(() => this.lookFailed(project, task)).finally(() => {
       looks.delete(going);
       this.works.get(project.id)?.wake();
@@ -977,9 +978,10 @@ export class Flow {
   }
 
   /** One backend turn that ends in an accepted form; null when it failed (recorded, the work
-   * stops) or was interrupted. A refused form goes back once, in the same session, with why. */
+   * stops) or was interrupted. A refused form goes back up to
+   * NUDGES times, in the same session, with why. */
   private async call(project: Project, role: Role, task: Task | null, prompt: (resumed: boolean) => string,
-                     turn: { refused?: string; answers?: string; input_id?: string; planner_inputs?: number; look?: true; retried?: true; afresh?: string; nudged?: number } = {}): Promise<AgentResult | null> {
+                     turn: { refused?: string; answers?: string; input_id?: string; planner_inputs?: number; look?: true; retried?: true; afresh?: string; nudged?: number; told?: HandOff['tell'] } = {}): Promise<AgentResult | null> {
     const { refused, answers, input_id } = turn;
     const answering = { ...answers ? { answers } : {}, ...input_id ? { input_id } : {} };
     const signal = this.turnSignal(task);
@@ -1056,7 +1058,8 @@ export class Flow {
       }
       return spending;
     };
-    this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {} });
+    this.record(project, { type: 'call.start', role, ...where, ...answering, ...turn.planner_inputs !== undefined ? { planner_inputs: turn.planner_inputs } : {},
+      ...turn.nudged ? { nudge: turn.nudged } : (turn.retried || turn.afresh !== undefined) && !resume ? { newSession: true as const } : {} });
     // A pack's tools are ready before any role works: the first turn waits for its setup.
     const packs = await prepare(this.store.home);
     if (cancelled()) {
@@ -1168,28 +1171,40 @@ export class Flow {
       (project.failures ??= []).push({ role, task: task?.id ?? null, error: error!, usageWriteFailed });
       this.status(project, project.status === 'stopped' ? 'stopped' : 'failed', error);
     } else if (usage && !usageHeld(project)) checkSpending();
+    // What a letter hands over is files its reader can open, by their paths in the workspace. The others (hidden,
+    // outside it, not there) are left out, and a role is told which; the operator's letter goes back for them once.
+    const found = (handoff?.open ?? []).map(path => ({ path, seen: under(project.workdir, path)?.path }));
+    const leftOut = found.flatMap(({ path, seen }) => seen ? [] : [{ path, why: unopened(project.workdir, path) }]);
+    const counts: UnopenedCounts = {};
+    for (const { why } of leftOut) counts[why] = (counts[why] ?? 0) + 1;
+    // A look's letter goes to the Engineer, whoever it names.
+    const sentBack = leftOut.length > 0 && handoff?.to === 'operator' && !turn.look && threadId && !refused && !taskClosing();
     this.record(project, { type: 'call.end', role, ...where, callId, threadId, completed, error: forLetters ? null : error, model, usage, ms,
-      ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {} });
+      ...usageWriteFailed && { usageWriteFailed }, ...forLetters ? { cut: 'letters' as const } : {},
+      ...sentBack ? { sentBack: counts } : {}, ...handoff && !handoff.letters.length ? { silent: true as const } : {} });
     if (usageWriteFailed || usageHeld(project) && !handoff) return null;
     if (taskClosing()) return null;
     if (handoff) {
       const { to, letters, tasks } = handoff;
-      // What a letter hands over is files the operator can open, by their paths in the workspace: one
-      // they cannot (hidden, outside it, not there) goes back once, then is left out.
-      const found = (handoff.open ?? []).map(path => [path, under(project.workdir, path)?.path] as const);
-      const unseen = found.flatMap(([path, seen]) => seen ? [] : [path]);
-      if (unseen.length && threadId && !refused) {
-        noteProgress(progress, commands, [], edited);
-        return this.call(project, role, task, prompt, { ...turn, refused: `the operator cannot open ${unseen.join(', ')}: hand over files in the workspace, outside hidden folders` });
+      // Its letters to other tasks, already delivered, are not delivered again with the corrected form.
+      const tell = (handoff.tell ?? []).filter(({ task: id, letter }) => !turn.told?.some(item => item.task === id && item.letter === letter));
+      if (sentBack) {
+        // Only the operator's letter waits for its files: those to other tasks go on now.
+        noteProgress(progress, commands, tell.map(item => item.letter), edited);
+        const others = tell.filter(({ task: id }) => id !== task?.id);
+        for (const { task: id, letter } of others) await this.taskLetter(project, role, id, letter);
+        return this.call(project, role, task, prompt, { ...turn, ...others.length ? { told: others } : {},
+          refused: `the operator cannot open ${leftOut.map(({ path }) => path).join(', ')}: hand over files in the workspace, outside hidden folders${
+            others.length ? `. Your letters to ${[...new Set(others.map(item => item.task))].join(', ')} are delivered: leave them out` : ''}` });
       }
-      const open = [...new Set(found.flatMap(([, seen]) => seen ?? []))];
-      noteProgress(progress, commands, [...letters, ...(handoff.tell ?? []).map(item => item.letter), ...open], edited || Boolean(answers));
+      const open = [...new Set(found.flatMap(({ seen }) => seen ?? []))];
+      noteProgress(progress, commands, [...letters, ...tell.map(item => item.letter), ...open], edited || Boolean(answers));
       // A result's files are kept as delivered, so that what the next delivery changes can be shown.
       const delivered = open.length ? { open, snapshots: keep(project, dir, open), title: titleOf(project, open[0]!) } : {};
       // An empty letter to oneself is a turn that had nothing to say: it is not recorded.
       for (const [at, letter] of letters.entries()) this.record(project, { type: 'handoff', role, ...where,
-        ...(tasks?.[at]?.task ? { task: tasks[at]!.task } : {}), to, letter, ...delivered, ...answering });
-      return result;
+        ...(tasks?.[at]?.task ? { task: tasks[at]!.task } : {}), to, letter, ...delivered, ...leftOut.length ? { leftOut: counts } : {}, ...answering });
+      return { ...result, handoff: { ...handoff, ...handoff.tell ? { tell } : {}, ...leftOut.length ? { leftOut } : {} } };
     }
     // A turn Argus ended to give it its letters goes on at once, in its session, with them.
     if (forLetters) return this.call(project, role, task, prompt, turn);

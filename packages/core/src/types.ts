@@ -93,6 +93,8 @@ export interface HandOff {
   tasks?: { task: string; after: string[]; withdraw?: true; claim?: Claim }[];
   /** The files of the result the letter hands over, the first to open first. */
   open?: string[];
+  /** Those of `open` left out as the letter was delivered, each with why; its reader is told. */
+  leftOut?: { path: string; why: string }[];
   /** An Engineer's or Reviewer's letters to other open tasks, each read by whoever holds that task as they work. */
   tell?: { task: string; letter: string }[];
   /** What an Engineer who goes on working asks the Reviewer to look at now. */
