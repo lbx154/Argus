@@ -15,6 +15,7 @@ import { packsHome, refusedPrompt, reviewLetter, SKILLS, skillsHome, wikiHome } 
 import { formSchema, judge } from '../src/agent/handoff.js';
 import { boxAt, lettersAt } from '../src/letters.js';
 import { makeWorktree } from '../src/worktrees.js';
+import * as files from '../src/serve/files.js';
 
 /** One scripted turn: the role expected, and the letter it ends with (no `to`: none). */
 interface Step {
@@ -3125,4 +3126,159 @@ test('a command is known by its opening, with task ids and hashes masked; one th
   assert.equal(commandKey('git -C /work log --oneline 1a2b3c4d'), null);
   assert.equal(commandKey('ls'), null);
   assert.equal(commandKey(`cargo build ${'x'.repeat(200)}`)?.length, 120);
+});
+
+/** Files a letter may name: one in the workspace, and those that are never served. */
+function named4(home: string): string[] {
+  writeFileSync(join(home, 'summary.py'), 'print(1)\n');
+  mkdirSync(join(home, '.argus-worktrees', 't1'), { recursive: true });
+  writeFileSync(join(home, '.argus-worktrees', 't1', 'summary.py'), 'print(2)\n');
+  return ['summary.py', 'gone.md', '.argus-worktrees/t1/summary.py', '../outside.md'];
+}
+const marks = { missing: 1, hidden: 1, outside: 1 };
+const ofType = <T extends FlowEvent['type']>(events: FlowEvent[], type: T) => events.filter((event): event is Extract<FlowEvent, { type: T }> => event.type === type);
+
+test('a letter to the Reviewer that names files no one can open is delivered at once without them, and says which', async t => {
+  const open: string[] = [];
+  const letter = 'summary.py added.\nIt prints the totals.';
+  const { home, flow, id, requests, events } = await setup(t, [
+    toEngineer, { role: 'engineer', to: 'reviewer', letter, open }, { role: 'reviewer', to: 'manager', letter: 'Accepted.' }, report,
+  ]);
+  open.push(...named4(home));
+  const project = await say(flow, id, 'Build it');
+  assert.equal(project.status, 'idle');
+  assert.deepEqual(requests.map(request => request.role), ['manager', 'engineer', 'reviewer', 'manager']);
+  const handoff = ofType(events(), 'handoff').find(event => event.role === 'engineer')!;
+  // The record holds the letter as written, the file that opens, and why the others did not, without their names.
+  assert.deepEqual([handoff.letter, handoff.open, handoff.snapshots?.map(({ path }) => path), handoff.leftOut], [letter, ['summary.py'], ['summary.py'], marks]);
+  const { prompt } = requests[2]!;
+  assert.ok(prompt.includes(`## From the Engineer\n${letter}\n\n## From Argus\n`), prompt);
+  assert.match(prompt, /left out: gone\.md \(missing\), \.argus-worktrees\/t1\/summary\.py \(hidden\), \.\.\/outside\.md \(outside\)\./);
+  assert.ok(ofType(events(), 'call.end').every(event => event.sentBack === undefined));
+});
+
+test('the Manager and the Planner too have a letter without the files that cannot be opened, in one turn', async t => {
+  const first: string[] = [], last: string[] = [];
+  const { home, flow, id, requests, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief, open: first },
+    { role: 'planner', to: 'engineer', letters: ['Parse data.csv'] },
+    { role: 'engineer', to: 'planner', letter: 'data.csv parsed.', open: last }, noted,
+    { role: 'planner', to: 'manager', letter: 'Parsed.' }, report,
+  ]);
+  first.push(...named4(home)); last.push('gone.md');
+  await say(flow, id, 'Build it');
+  const planner = requests.filter(request => request.role === 'planner');
+  assert.equal(planner.length, 2);
+  assert.match(planner[0]!.prompt, /summary\.py prints the column totals\.\n\n## From Argus\n.*gone\.md \(missing\)[\s\S]*## Operator message\nBuild it/);
+  assert.match(planner[1]!.prompt, /data\.csv parsed\.\n\n## From Argus\n.*gone\.md \(missing\)/);
+  assert.equal(requests.filter(request => request.role === 'engineer').length, 1);
+  assert.deepEqual(ofType(events(), 'handoff').map(event => event.leftOut).filter(Boolean), [marks, { missing: 1 }]);
+});
+
+test("a look's letter reaches the Engineer at once, whoever its form names", async t => {
+  let release = (): void => {};
+  const looked = new Promise<void>(resolve => { release = resolve; });
+  const { flow, id, requests } = await setup(t, [
+    toEngineer, { role: 'engineer', to: 'engineer', letter: 'Half is written.', look: 'Is it right so far?' },
+    { role: 'reviewer', to: 'operator', letter: 'Mind empty lines.', open: ['gone.md'] },
+    { role: 'engineer', waits: looked, to: 'engineer', letter: 'Writing the rest.' },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ]);
+  void flow.say(id, 'Build it');
+  while (!flow.store.load(id).tasks[0]?.unread?.length) await tick();
+  release();
+  await flow.settled(id);
+  assert.equal(requests.filter(request => request.role === 'reviewer').length, 1);
+  assert.ok(requests.some(request => request.role === 'engineer' && /Mind empty lines\.\n\n## From Argus\n.*gone\.md \(missing\)/.test(request.prompt)));
+});
+
+test('a letter to the operator still goes back once over such a file, then is delivered without it; the record says both', async t => {
+  const open: string[] = [];
+  const { home, flow, id, requests, events } = await setup(t, [{ ...report, open }, { ...report, open }]);
+  open.push(...named4(home));
+  await say(flow, id, 'Build it');
+  assert.equal(requests.length, 2);
+  assert.match(requests[1]!.prompt, /refused your hand-off: the operator cannot open gone\.md, \.argus-worktrees\/t1\/summary\.py, \.\.\/outside\.md: hand over/);
+  assert.deepEqual(ofType(events(), 'call.end').map(event => event.sentBack), [marks, undefined]);
+  assert.ok(ofType(events(), 'call.start').every(event => event.nudge === undefined && event.newSession === undefined));
+  const handoffs = ofType(events(), 'handoff');
+  assert.deepEqual(handoffs.map(event => [event.letter, event.open, event.leftOut]), [[report.letter, ['summary.py'], marks]]);
+});
+
+for (const again of ['repeats it', 'leaves it out']) test(`a question to the operator goes back over a file, and the letter to another task beside it does not wait: the corrected form ${again}`, async t => {
+  const other = gate();
+  t.after(other.open);
+  const word = { task: 't2', letter: 'The delimiter is a semicolon.' };
+  const ask: Step = { role: 'engineer', to: 'operator', letter: 'Which total do you want?', open: ['gone.md'] };
+  const { store, flow, id, requests, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief },
+    { role: 'planner', to: 'engineer', letters: ['Parse data.csv', 'Parse data2.csv'] },
+    { ...ask, later: true, tell: [word] },
+    { role: 'engineer', waits: other.shut, to: 'engineer', letter: 'Going on.' },
+    { ...ask, ...again === 'repeats it' ? { tell: [word] } : {} },
+    { role: 'engineer', to: 'planner', letter: 'data2.csv parsed.' }, noted,
+    { role: 'planner', to: 'planner', letters: [] },
+  ]);
+  await flow.say(id, 'Summarise both');
+  while (!store.load(id).questions.length) await tick();
+  assert.deepEqual(store.load(id).tasks[1]!.unread, [{ from: 'engineer', text: word.letter }]);
+  other.open();
+  const project = await flow.settled(id);
+  assert.deepEqual(project.questions.map(question => question.text), [ask.letter]);
+  assert.match(requests.find(request => request.prompt.includes('refused your hand-off'))!.prompt, /cannot open gone\.md.*\. Your letters to t2 are delivered: leave them out/);
+  const heard = requests.filter(request => request.role === 'engineer' && request.prompt.includes(word.letter));
+  assert.equal(heard.length, 1);
+  assert.equal(heard[0]!.prompt.split(word.letter).length, 2);
+  // The Planner's empty letter leaves no hand-off; its call says so.
+  assert.deepEqual(ofType(events(), 'call.end').filter(event => event.role === 'planner').map(event => event.silent), [undefined, true]);
+  assert.deepEqual(ofType(events(), 'call.end').flatMap(event => event.sentBack ?? []), [{ missing: 1 }]);
+});
+
+test('the record says which turns went back for their form, and which was tried again in a new session', async t => {
+  const { flow, id, events } = await setup(t, [
+    toEngineer, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' },
+    { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, retrying);
+  await say(flow, id, 'Build it');
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(({ nudge, newSession }) => nudge ?? newSession ?? null),
+    [null, 1, 2, 3, true, 1]);
+});
+
+test('a turn that failed twice is marked as tried again only in its new session', async t => {
+  const { flow, id, events } = await setup(t, [
+    toEngineer, { role: 'engineer', cut: true }, { role: 'engineer', cut: true }, { role: 'engineer', to: 'manager', letter: 'Done.' }, report,
+  ], undefined, retrying);
+  await say(flow, id, 'Build it');
+  assert.deepEqual(ofType(events(), 'call.start').filter(event => event.role === 'engineer').map(event => event.newSession), [undefined, undefined, true]);
+});
+
+test('a record from before the marks loads, and reads the same as one with them', async t => {
+  const { home, store, flow, id, events } = await setup(t, [
+    { role: 'manager', to: 'planner', letter: brief }, { role: 'planner', to: 'engineer', letters: ['Parse data.csv'] },
+    { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' }, { role: 'engineer' },
+    { role: 'engineer', to: 'planner', letter: 'Parsed.', open: ['gone.md'] }, noted, { role: 'planner', to: 'planner', letters: [] },
+    { ...report, open: ['gone.md'] }, { ...report, open: ['gone.md'] },
+  ], undefined, retrying);
+  await say(flow, id, 'Build it');
+  await say(flow, id, 'How is it?');
+  const names = ['sentBack', 'silent', 'leftOut', 'nudge', 'newSession'];
+  const marked = events() as (FlowEvent & { ts: string })[];
+  for (const name of names) assert.ok(marked.some(event => name in event), name);
+  const old = marked.map(event => Object.fromEntries(Object.entries(event).filter(([name]) => !names.includes(name))) as typeof event);
+  assert.deepEqual(webEvents(old), webEvents(marked));
+  const before = store.create({ workdir: home, request: 'the request', backend: 'codex', model: null }).id;
+  writeFileSync(join(store.dir(before), 'events.jsonl'), old.map(event => `${JSON.stringify(event)}\n`).join(''));
+  const [then, now] = [readRecord(store, before), readRecord(store, id)];
+  for (const part of ['rows', 'trace', 'map', 'roleEvents', 'questions', 'tasks', 'lastReply'] as const) assert.deepEqual(then[part], now[part], part);
+  assert.doesNotThrow(() => store.load(before));
+});
+
+test('why a file cannot be opened is one of three words, and none of them opens it', async t => {
+  const { home } = await setup(t, []);
+  named4(home);
+  mkdirSync(join(home, 'folder'));
+  for (const [path, why] of [['gone.md', 'missing'], ['folder', 'missing'], ['.', 'missing'], ['.argus-worktrees/t1/summary.py', 'hidden'], ['.argus-worktrees/t9/gone.md', 'hidden'],
+    [join(home, '.argus-worktrees', 't1', 'summary.py'), 'hidden'], [join(home, 'gone.md'), 'missing'], ['../outside.md', 'outside'], ['..', 'outside'], [process.execPath, 'outside']] as const) {
+    assert.deepEqual([path, files.under(home, path), files.unopened(home, path)], [path, null, why]);
+  }
 });

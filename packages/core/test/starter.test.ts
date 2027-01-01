@@ -88,5 +88,13 @@ test('the digest says which costs it does not know, in both of its copies', { sk
     write(added('t1'), end('t1', 'a', { cost_usd: 1.5 }));
     assert.match(digest(), /花费 {3}\$1\.50，/);
     assert.deepEqual(numbers(), [1.5, 0]);
+    // Marks on what became of a form change nothing it counts.
+    const events = [added('t1'), { ts: '2026-12-01T09:30:00.000Z', type: 'call.start', role: 'engineer', task: 't1' }, end('t1', 'a', { cost_usd: 1.5 }),
+      { ts: '2026-12-01T10:00:01.000Z', type: 'handoff', role: 'engineer', task: 't1', to: 'operator', letter: 'Done.' }];
+    const counted = () => { const { now: _, ...rest } = JSON.parse(digest('--json')); return rest; };
+    write(...events);
+    const plain = counted();
+    write(...events.map(event => ({ ...event, nudge: 1, newSession: true, sentBack: { hidden: 1 }, silent: true, leftOut: { missing: 2 } })));
+    assert.deepEqual(counted(), plain);
   }
 });
